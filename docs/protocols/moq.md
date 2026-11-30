@@ -164,7 +164,7 @@ The publisher (`moq import ts`) reads the MPEG-TS stream (see [mpeg-ts.md](mpeg-
 - **Opens a new group at each keyframe**, so **group = GOP**.
 - Writes each frame into the open group and sends it immediately.
 
-`@moq/watch` only subscribes to the audio track when sound is on: with the player muted, audio does not travel (checked: `audio.out.stats` shows no bytes until unmuted). DASH, by contrast, always downloads audio.
+With `stream_audio` disabled (the default), the source emits no audio track. When `stream_audio` is enabled, `@moq/watch` would normally skip the audio track while `muted` is true; to match DASH and WebRTC (which download audio even when muted), the player keeps `muted = false` and sets `volume = 0` while silent, so all three players download and synchronise the audio track equally (checked: `audio.out.stats` receives the full Opus stream and `sync.out.delay` rises by the audio track's catalog jitter, +40 ms with the loop).
 
 With a GOP of 60 at 60 fps there is one group per second with 60 frames each. **Video does not arrive "in groups"**: the group is the unit of *discard* and *entry*, not of *sending*. Frames arrive one by one, every 16.7 ms, on the current group's stream, and latency is not floored by the GOP duration. What the GOP size does determine in MoQ:
 

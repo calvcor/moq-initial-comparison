@@ -38,7 +38,7 @@ cerrar una versión, se publica solo esa instantánea en un repositorio nuevo.
 4. **Declara las variables de confusión** en vez de ocultarlas. La lista completa, mantenida, está en
    `docs/limitations.md`; cualquier factor nuevo se añade allí. Entre ellos: BBRv3 (relay) frente a CUBIC (DASH),
    WebRTC sin adaptación con `RTC_SERVER=mediamtx` y con la del SFU con mediasoup, con o sin el pacer de la ingesta
-   (`rtc_pacing`), sin audio salvo con `rtc_audio`, sin codificador que atienda las peticiones de keyframe, qué
+   (`rtc_pacing`), sin audio en las tres ramas salvo con `stream_audio`, sin codificador que atienda las peticiones de keyframe, qué
    reproductor tiene el sonido, bitrate del catálogo de MoQ (máximo medido) frente al del MPD (nominal), sliders de
    latencia que significan cosas distintas en cada rama, red del cliente, la estimación de caudal de dash.js (sigue al
    bitrate descargado sin límite de red, y la sobrestima con fragmentos de 1 frame), L2A (arranque y fallo de unidades;

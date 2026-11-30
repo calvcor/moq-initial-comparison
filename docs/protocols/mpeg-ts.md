@@ -218,7 +218,7 @@ The orchestrator counts these lines as **Ingest anomalies**. They appear when th
 
 **3. Record when each frame arrives.** On each **payload unit start** of a video PES (stream id `0xE0`-`0xEF` with a PTS) it reads the **PTS** and closes the previous frame of that PID. It sends the orchestrator (UDP 5010, at most every 100 ms) each frame's PTS with two times: kernel arrival of its last packet (`SO_TIMESTAMPNS`, independent of any reader) and when the gate read and forwarded it. The gate blocks on the pipe if the packager does not drain it, so the difference is the frame's wait for the packager. These feed the "Encoding" and "Packager ingest" stages (see [latency-measurement.md](../latency-measurement.md)).
 
-**4. Track selection for MediaMTX** (`RTC_SERVER=mediamtx`, UDP ingest). MediaMTX cannot choose tracks and expects data on every track the PMT announces, so with `--first-video` the gate passes only the highest rendition (plus audio with `--audio`, the `rtc_audio` option) and rewrites the PMT (new CRC) to match; it warns if the PCR is on a dropped PID.
+**4. Track selection for MediaMTX** (`RTC_SERVER=mediamtx`, UDP ingest). MediaMTX cannot choose tracks and expects data on every track the PMT announces, so with `--first-video` the gate passes only the highest rendition (plus audio with `--audio`, the `stream_audio` option) and rewrites the PMT (new CRC) to match; it warns if the PCR is on a dropped PID.
 
 It never modifies media bytes.
 
@@ -253,8 +253,8 @@ All branches demultiplex (separate by PID, rebuild PES, extract frames with thei
 | :--- | :--- | :--- | :--- |
 | DASH | `ffmpeg -f dash` (`-c copy`) | All video tracks and the audio | CMAF fragments: each frame goes into an `mdat` and its PTS into the `moof` timing. |
 | MoQ | `moq import ts` | All video tracks and the audio | One track per PID; each frame becomes a MoQ frame with its timestamp; each keyframe opens a group. |
-| WebRTC, `RTC_SERVER=mediasoup` (default) | `ffmpeg -c copy -f rtp`, one output per rendition, then `rtprelay.py` to mediasoup | All video tracks, and the audio with `rtc_audio` | RTP packets per rendition (one SSRC each), which the SFU forwards to the browser. |
-| WebRTC, `RTC_SERVER=mediamtx` | MediaMTX reading MPEG-TS over UDP from the gate | Only the first video (PID 256), and the audio with `rtc_audio` | RTP packets to the browser. |
+| WebRTC, `RTC_SERVER=mediasoup` (default) | `ffmpeg -c copy -f rtp`, one output per rendition, then `rtprelay.py` to mediasoup | All video tracks, and the audio with `stream_audio` | RTP packets per rendition (one SSRC each), which the SFU forwards to the browser. |
+| WebRTC, `RTC_SERVER=mediamtx` | MediaMTX reading MPEG-TS over UDP from the gate | Only the first video (PID 256), and the audio with `stream_audio` | RTP packets to the browser. |
 
 None re-encodes: the H.264 bytes are unchanged; only the MPEG-TS wrapping is discarded (the MoQ importer summarises the tables in its catalog).
 

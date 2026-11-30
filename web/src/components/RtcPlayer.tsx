@@ -13,7 +13,7 @@ interface RtcPlayerProps {
   server: 'mediasoup' | 'mediamtx'; // servidor de la rama (RTC_SERVER)
   renditions: Rendition[]; // escalera de la emisión: con mediasoup, las capas posibles
   signalUrl: string; // señalización por el router (rtcSignalUrl): WebSocket de mediasoup o URL WHEP de MediaMTX
-  withAudio: boolean; // la rama lleva audio (opción rtc_audio del servidor): se pide también la pista de audio
+  withAudio: boolean; // la emisión lleva audio (opción stream_audio del servidor): se pide también la pista de audio
   audible: boolean; // sonido activado (selector de sonido del dashboard)
   streamStartedMs: number; // hora del servidor (ms epoch) a la que arrancó el empaquetador WebRTC (stream_ids.rtc)
   timecodes?: TimecodeLayout[];

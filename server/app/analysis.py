@@ -255,7 +255,7 @@ def stream_differences(plan: dict) -> list[str]:
         frag = "1 frame" if s.get("frag_duration") == 0 else f"{num(s.get('frag_duration'), 1)} s"
         return [SOURCE_LABEL.get(s.get("source", "file"), s.get("source")), f"GOP {s.get('gop_size')}", f"seg {num(s.get('seg_duration'), 1)} s",
                 f"frag {frag}", ", ".join(f"{r['height']}p {r['bitrate_kbps']}" for r in s["renditions"]),
-                "audio WebRTC" if s.get("rtc_audio") else t("sin audio", "no audio"), "pacer WebRTC" if s.get("rtc_pacing") else t("sin pacer", "no pacer")]
+                t("con audio", "with audio") if s.get("stream_audio", s.get("rtc_audio")) else t("sin audio", "no audio"), "pacer WebRTC" if s.get("rtc_pacing") else t("sin pacer", "no pacer")]
     all_parts = [parts(s) for s in plan["streams"]]
     differs = [k for k in range(len(all_parts[0])) if len({p[k] for p in all_parts}) > 1]
     return [" · ".join(p[k] for k in differs) for p in all_parts]

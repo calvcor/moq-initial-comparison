@@ -58,8 +58,8 @@ The three branches receive the same broadcast-style stream: H.264 Constrained Ba
 
 ## Audio
 
-- **Who carries audio.** DASH always downloads the audio Representation; MoQ only subscribes to the audio track when its player has the sound on (`@moq/watch`); WebRTC has no audio unless `rtc_audio` is enabled. Only one player has the sound on at a time (`audio` in the CSV).
-- **WebRTC with audio** synchronises the video to the audio jitter buffer: little effect with the looped file (audio target about 40 ms), 100-200 ms more with the camera (measured). Recorded in `rtc_audio`.
+- **Who carries audio.** Controlled from the source by `stream_audio` (off by default): when off, no branch emits or downloads audio; when on, all three branches carry the source Opus track and all three players download and synchronise it even when silent (`@moq/watch` stays unmuted at volume 0). Only one player has audible sound at a time (`audio` in the CSV).
+- **Audio/video synchronisation** with `stream_audio` enabled raises WebRTC's video jitter buffer to the audio's (little effect with the looped file, audio target about 40 ms; 100-200 ms more with the camera, measured) and raises MoQ's shared `Sync` delay to the audio track's catalog jitter (+40 ms with the looped file, measured). Recorded in `stream_audio`.
 - **Sound in MoQ.** With the sound on MoQ, latency was the same in three of five windows and higher (127 and 157 ms against 83-89) in two (measured with the camera at 15 fps). In headless Chrome there is no speaker: audio plays to a null output.
 
 ## Source, content and server load

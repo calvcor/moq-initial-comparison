@@ -38,6 +38,7 @@ interface MoqPlayerProps {
   isStreaming: boolean;
   timecodes?: TimecodeLayout[];
   renditions?: Rendition[];
+  withAudio: boolean; // la emisión lleva audio (stream_audio): se suscribe a la pista aunque esté en silencio (volumen 0)
   audible: boolean; // sonido activado (selector de sonido del dashboard)
   // Ajustes de una prueba de campaña. Con ellos, adaptación y cambio de calidad son los de la campaña (por
   // defecto, los de @moq/watch), no los recordados en el navegador
@@ -50,6 +51,7 @@ export const MoqPlayer: React.FC<MoqPlayerProps> = ({
   isStreaming,
   timecodes,
   renditions,
+  withAudio,
   audible,
   preset,
   onMetricsUpdate,
@@ -66,11 +68,14 @@ export const MoqPlayer: React.FC<MoqPlayerProps> = ({
   const playerRef = useRef<Watch.Player | null>(null);
   const connectionRef = useRef<Net.Connection | null>(null);
   const delaySignalRef = useRef<Signal<any> | null>(null);
-  // Silencio de @moq/watch: el reproductor lo sigue en vivo, sin reconectar
-  const mutedSignalRef = useRef(new Signal<boolean>(!audible));
+  // Con stream_audio (withAudio), @moq/watch se mantiene suscrito al audio (muted=false) para equipararlo con DASH y
+  // WebRTC, que también lo descargan silenciados; cuando no es el reproductor con sonido, el volumen va a 0.
+  const mutedSignalRef = useRef(new Signal<boolean>(!withAudio));
+  const volumeSignalRef = useRef(new Signal<number>(withAudio && audible ? 0.5 : 0));
   useEffect(() => {
-    mutedSignalRef.current.set(!audible);
-  }, [audible]);
+    mutedSignalRef.current.set(!withAudio);
+    volumeSignalRef.current.set(withAudio && audible ? 0.5 : 0);
+  }, [withAudio, audible]);
 
   // Cambio de calidad hacia abajo (opción `switching` del parche de web/patches, docs/adaptation-and-experiments.md). 'seamless' es el
   // comportamiento original de @moq/watch; las otras dos son el experimento. Sin el parche (versión de npm) la
@@ -273,6 +278,7 @@ export const MoqPlayer: React.FC<MoqPlayerProps> = ({
             name: Net.Path.from('live.hang'),
             canvas: canvasRef.current || undefined,
             muted: mutedSignalRef.current,
+            volume: volumeSignalRef.current,
             delay: delaySignal,
             target: targetSignal,
             switching: switchingSignalRef.current,

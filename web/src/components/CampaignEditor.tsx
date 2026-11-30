@@ -585,8 +585,8 @@ export const CampaignEditor: React.FC<Props> = ({ defaultStream, rtcServer, init
               </select>
             </label>
             <label className="flex items-center gap-1.5 pb-1">
-              <input type="checkbox" checked={s.rtc_audio} onChange={(e) => setStream(i, { rtc_audio: e.target.checked })} />
-              <span className="text-slate-300">{t('Audio en WebRTC', 'Audio in WebRTC')}</span>
+              <input type="checkbox" checked={Boolean(s.stream_audio ?? s.rtc_audio)} onChange={(e) => setStream(i, { stream_audio: e.target.checked, rtc_audio: undefined })} />
+              <span className="text-slate-300">{t('Audio en la emisión', 'Stream audio')}</span>
             </label>
             <label className="flex items-center gap-1.5 pb-1" title={t('Pacer en la ingesta de mediasoup: el relay reparte el RTP de cada calidad a 2,5 veces su bitrate (docs/architecture.md). Con MediaMTX no hace nada', 'Pacer in the mediasoup ingest: the relay sends the RTP of each rendition at 2.5 times its bitrate (docs/architecture.md). With MediaMTX it does nothing')}>
               <input type="checkbox" checked={Boolean(s.rtc_pacing)} onChange={(e) => setStream(i, { rtc_pacing: e.target.checked })} />

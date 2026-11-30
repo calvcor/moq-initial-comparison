@@ -19,7 +19,8 @@ const seconds = (v: number) => `${lang === 'en' ? String(v) : String(v).replace(
 export function streamText(stream: Stream): string {
   const ladder = stream.renditions.map((r) => `${r.height}p ${r.bitrate_kbps}`).join(', ');
   const frag = stream.frag_duration === 0 ? '1 frame' : seconds(stream.frag_duration);
-  const extras = [stream.rtc_audio && 'audio WebRTC', stream.rtc_pacing && 'pacer WebRTC'].filter(Boolean);
+  const hasAudio = stream.stream_audio ?? stream.rtc_audio ?? false;
+  const extras = [hasAudio && t('con audio', 'with audio'), stream.rtc_pacing && 'pacer WebRTC'].filter(Boolean);
   return [SOURCE_LABEL[stream.source ?? 'file'] ?? stream.source, `GOP ${stream.gop_size}`,
     t(`segmento ${seconds(stream.seg_duration)}, fragmento ${frag}`, `segment ${seconds(stream.seg_duration)}, fragment ${frag}`), `${ladder} kbit/s`, ...extras].join(' · ');
 }
@@ -33,7 +34,7 @@ export function streamDifferences(plan: CampaignPlan): string[] {
     ['seg', `seg ${seconds(s.seg_duration)}`],
     ['frag', `frag ${s.frag_duration === 0 ? '1 frame' : seconds(s.frag_duration)}`],
     ['ladder', s.renditions.map((r) => `${r.height}p ${r.bitrate_kbps}`).join(', ')],
-    ['audio', s.rtc_audio ? 'audio WebRTC' : t('sin audio', 'no audio')],
+    ['audio', (s.stream_audio ?? s.rtc_audio) ? t('con audio', 'with audio') : t('sin audio', 'no audio')],
     ['pacing', s.rtc_pacing ? 'pacer WebRTC' : t('sin pacer', 'no pacer')],
   ];
   const all = plan.streams.map(parts);

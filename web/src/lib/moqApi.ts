@@ -26,6 +26,7 @@ export interface PlayerOptions {
   name: unknown;
   canvas: HTMLCanvasElement | undefined;
   muted: unknown;
+  volume: unknown;
   delay: unknown;
   target: unknown;
   /** Solo en bc64b9c con el parche de web/patches (docs/adaptation-and-experiments.md); en c19c723 no se pasa. */
@@ -42,7 +43,7 @@ export function playerProps(connection: any, o: PlayerOptions): any {
       follow: true,
       delay: o.delay,
       video: { canvas: o.canvas, visible: 'always', target: o.target },
-      audio: { muted: o.muted },
+      audio: { muted: o.muted, volume: o.volume },
       // Como <moq-watch>: reservar una parte de la estimación de la conexión, con el techo que marca el catálogo
       viewer: { viewers: connection.viewers },
     };
@@ -55,6 +56,7 @@ export function playerProps(connection: any, o: PlayerOptions): any {
     visible: 'always',
     canvas: o.canvas,
     muted: o.muted,
+    volume: o.volume,
     delay: o.delay,
     target: o.target,
     switching: o.switching,

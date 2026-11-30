@@ -22,7 +22,8 @@ export interface StreamConfig {
   source: SourceKind;
   gop_size: number;
   fps: number; // con el bucle, la del vídeo (60 o 24); con la cámara la fija el servidor (la de la cámara)
-  rtc_audio: boolean; // audio Opus en la rama WebRTC (sin recodificar); desactivado por defecto
+  stream_audio: boolean; // audio Opus desde la fuente para las tres ramas; desactivado por defecto
+  rtc_audio?: boolean; // solo para leer planes de campañas anteriores a la unificación
   // pacer en la ingesta de mediasoup (docs/architecture.md); sin él, desactivado
   rtc_pacing?: boolean;
   renditions: Rendition[]; // de mayor a menor; una sola = sin adaptación
@@ -254,7 +255,7 @@ export interface SampleRow {
   web_build: string; // construcción de la web que la midió (la hora en que se construyó, o dev)
   fullscreen: string | null; // reproductor a pantalla completa en ese momento (dash, moq o rtc), o vacío
   audio: string | null; // reproductor con el sonido activado (dash, moq o rtc), o vacío si todos van silenciados
-  rtc_audio: boolean | null; // la rama WebRTC lleva audio (opción del servidor)
+  stream_audio: boolean | null; // la emisión lleva audio en las tres ramas (opción del servidor)
   rtc_pacing: boolean | null; // la ingesta de mediasoup reparte el RTP en el tiempo (opción del servidor, docs/architecture.md)
   elapsed_s: number; // segundos desde el inicio del epoch
   source: SourceKind | null; // fuente de la emisión: file (bucle) o camera

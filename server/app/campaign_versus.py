@@ -131,7 +131,7 @@ def conditions(A: Data, B: Data, ia: dict, ib: dict) -> list[dict]:
         add("gop", "GOP", sa.get("gop_size"), sb.get("gop_size"))
         add("segment", t("Segmento de LL-DASH", "LL-DASH segment"), f"{num(sa.get('seg_duration'), 1)} s", f"{num(sb.get('seg_duration'), 1)} s")
         add("fragment", t("Fragmento CMAF", "CMAF fragment"), frag(sa), frag(sb))
-        add("rtc_audio", t("Audio de WebRTC", "WebRTC audio"), yes(sa.get("rtc_audio")), yes(sb.get("rtc_audio")))
+        add("stream_audio", t("Audio en la emisión", "Stream audio"), yes(sa.get("stream_audio", sa.get("rtc_audio"))), yes(sb.get("stream_audio", sb.get("rtc_audio"))))
         add("rtc_pacing", t("Pacer de la ingesta de WebRTC", "WebRTC ingest pacer"), yes(sa.get("rtc_pacing")), yes(sb.get("rtc_pacing")))
     else:
         add("streams", t("Emisiones", "Streams"), f"{len(pa['streams'])}", f"{len(pb['streams'])}", always=True)

@@ -410,6 +410,7 @@ export const CampaignWorker: React.FC<{ name?: string | null }> = ({ name = null
               timecodes={status.timecodes}
               renditions={status.config.renditions}
               isStreaming={isStreaming}
+              withAudio={status.config.stream_audio}
               audible={false}
               preset={mounted.presets.moq}
               onMetricsUpdate={update('moq')}
@@ -423,7 +424,7 @@ export const CampaignWorker: React.FC<{ name?: string | null }> = ({ name = null
               server={status.rtc_server ?? 'mediamtx'}
               renditions={status.config.renditions}
               signalUrl={rtcSignalUrl(status)}
-              withAudio={status.config.rtc_audio}
+              withAudio={status.config.stream_audio}
               streamStartedMs={status.stream_ids?.rtc ?? 0}
               audible={false}
               preset={mounted.presets.rtc}

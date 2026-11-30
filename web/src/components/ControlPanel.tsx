@@ -51,7 +51,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   const hasChanges = Boolean(
     status?.config &&
     (config.source !== status.config.source ||
-      config.rtc_audio !== status.config.rtc_audio ||
+      config.stream_audio !== status.config.stream_audio ||
       Boolean(config.rtc_pacing) !== Boolean(status.config.rtc_pacing) ||
       config.gop_size !== status.config.gop_size ||
       JSON.stringify(config.renditions) !== JSON.stringify(status.config.renditions) ||
@@ -326,21 +326,21 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
         </span>
       </div>
 
-      {/* Audio en la rama WebRTC */}
+      {/* Audio en la emisión (las tres ramas) y opciones de WebRTC */}
       <div className="mt-3 pt-3 border-t border-slate-800">
         <label className="flex items-center space-x-2 text-xs text-slate-300 cursor-pointer w-fit">
           <input
             type="checkbox"
-            checked={config.rtc_audio}
-            onChange={(e) => onConfigChange({ ...config, rtc_audio: e.target.checked })}
+            checked={config.stream_audio}
+            onChange={(e) => onConfigChange({ ...config, stream_audio: e.target.checked })}
             className="accent-indigo-500"
           />
-          <span>{t('Audio en WebRTC (Opus de la fuente, sin recodificar)', 'WebRTC audio (Opus from the source, not re-encoded)')}</span>
+          <span>{t('Audio en la emisión (Opus 128 kbit/s para las tres ramas)', 'Stream audio (Opus 128 kbit/s for all three branches)')}</span>
         </label>
         <span className="text-[10px] text-slate-500 mt-1 block">
           {t(
-            'Desactivado por defecto. Con audio, el navegador sincroniza las dos pistas y puede retrasar el vídeo: es otra condición de medida (queda en el CSV, rtc_audio).',
-            'Off by default. With audio, the browser synchronises both tracks and may delay the video: it is a different measurement condition (recorded in the CSV, rtc_audio).',
+            'Desactivado por defecto: ninguna rama emite ni descarga audio. Al activarlo se reinicia la fuente y los tres reproductores descargan y sincronizan el audio incluso silenciados (en WebRTC y MoQ eso sube el búfer; queda en el CSV, stream_audio).',
+            'Off by default: no branch emits or downloads audio. Turning it on restarts the source and all three players download and synchronise audio even when muted (in WebRTC and MoQ that raises the buffer; recorded in the CSV, stream_audio).',
           )}
         </span>
         <label className="flex items-center space-x-2 text-xs text-slate-300 cursor-pointer w-fit mt-2">

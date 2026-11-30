@@ -161,7 +161,7 @@ The differences between branches that are not the protocol itself (congestion co
 | **ABR** | Rule set: default, L2A, L2A (bugfix), LoL+ | — | — |
 | **Rendition** | Fixes the Representation and disables ABR | Fixes the track (`target.name`) | — (cannot be fixed) |
 | **Emulated network** | Own queue in the router | Own queue in the router | Own queue in the router |
-| **WebRTC audio** | — | — | Adds the source Opus track (`rtc_audio`); the browser then syncs video to the audio jitter buffer |
+| **Stream audio** | Adds Opus audio (`stream_audio`) | Adds Opus audio (`stream_audio`); subscribed at volume 0 while silent | Adds Opus audio (`stream_audio`); browser syncs video to audio jitter buffer |
 | **Pacer on the WebRTC ingest** | — | — | mediasoup only: paces the RTP of each rendition (`rtc_pacing`, declared experiment) |
 | **Active players** | Off: does not download nor use the network | Off: does not download nor use the network | Off: does not download nor use the network |
 

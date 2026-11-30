@@ -93,11 +93,11 @@ FFmpeg -> UDP 5003 -> tsgate -> FFmpeg (-c copy, one RTP output per rendition) -
 
 **With MediaMTX:**
 
-1. **Ingest.** The gate sends the MPEG-TS over UDP straight to MediaMTX, with only the first (highest) video rendition and, with `rtc_audio`, the audio, rewriting the PMT to announce only those tracks; packets pass untouched. There are two fixed paths, `liveudp` (video only) and `liveudpa` (video and audio), because MediaMTX fixes the tracks of a UDP path the first time it reads it. The CSV records it in `rtc_ingest` (`udp`).
+1. **Ingest.** The gate sends the MPEG-TS over UDP straight to MediaMTX, with only the first (highest) video rendition and, with `stream_audio`, the audio, rewriting the PMT to announce only those tracks; packets pass untouched. There are two fixed paths, `liveudp` (video only) and `liveudpa` (video and audio), because MediaMTX fixes the tracks of a UDP path the first time it reads it. The CSV records it in `rtc_ingest` (`udp`).
 2. **Server.** MediaMTX splits the H.264 into RTP packets and sends them to each connected browser.
 3. **Browser.** `RTCPeerConnection` receives, reorders, decodes and paints.
 
-**Audio (both servers).** Off by default. With **WebRTC audio** (`rtc_audio`), the source Opus audio is added without re-encoding. The browser then synchronises audio and video: the video jitter-buffer target rises to that of the audio (measured with `getStats()`). With the looped file, the audio asks for about 40 ms and latency rises little; with the camera, whose audio arrives with more jitter, it asks for 225-315 ms and latency rises by 100-200 ms (measured with MediaMTX). A connection opened in the first seconds of the stream also stays 45-55 ms higher for the whole session (measured); that is why the dashboard waits until the stream has been published for 8 s before connecting.
+**Audio (both servers).** Off by default. With **Stream audio** (`stream_audio`), the source Opus audio is added to all three branches without re-encoding. In WebRTC, the browser then synchronises audio and video: the video jitter-buffer target rises to that of the audio (measured with `getStats()`). With the looped file, the audio asks for about 40 ms and latency rises little; with the camera, whose audio arrives with more jitter, it asks for 225-315 ms and latency rises by 100-200 ms (measured with MediaMTX). A connection opened in the first seconds of the stream also stays 45-55 ms higher for the whole session (measured); that is why the dashboard waits until the stream has been published for 8 s before connecting.
 
 That the source uses no B-frames (`zerolatency`) matters here: WebRTC in browsers does not handle them well.
 
@@ -144,7 +144,7 @@ It receives packets, decrypts them, rebuilds each frame from its pieces, request
 **What the page does with MediaMTX (WHEP)**, step by step:
 
 1. **Creates the connection**, without STUN or TURN servers: `new RTCPeerConnection()`.
-2. **Declares what it wants to receive**: one receive-only video transceiver (`addTransceiver('video', { direction: 'recvonly' })`), plus one for audio with `rtc_audio`.
+2. **Declares what it wants to receive**: one receive-only video transceiver (`addTransceiver('video', { direction: 'recvonly' })`), plus one for audio with `stream_audio`.
 3. **Generates the SDP offer** and waits for the browser to gather its ICE candidates, up to 2 s.
 4. **Sends it by WHEP**: a `POST` to `<host>:8189/<path>/whep` (`liveudp`, or `liveudpa` with audio; the path is given by `rtc_path` in `GET /api/status`) with the offer in the body (`Content-Type: application/sdp`).
 5. **Applies the SDP answer** returned by MediaMTX.

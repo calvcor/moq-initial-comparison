@@ -70,7 +70,7 @@ Stream configuration body (`POST /api/config`, `POST /api/start`, and each entry
 | `seg_duration` | 2.0 | DASH segment duration (s); raised to the GOP duration if shorter |
 | `frag_duration` | 0.1 | CMAF fragment duration (s); 0 = one frame per fragment |
 | `renditions` | `[1080@4000, 720@2000, 360@700]` | Ladder, 1-5 entries `{height, bitrate_kbps}` (height 144-1080, bitrate 150-20000 kbps); sorted highest first; duplicates rejected. One entry = no adaptation |
-| `rtc_audio` | false | Audio in the WebRTC branch |
+| `stream_audio` | false | Opus audio from the source for all three branches (legacy `rtc_audio` is accepted as an alias) |
 | `rtc_pacing` | false | Pacer in the mediasoup ingest (declared experiment; no effect with MediaMTX) |
 
 Errors: 409 if the chosen video is still downloading (or failed; the download is retried); 502 if the camera cannot be reached, with the reason; 422 for an invalid body.

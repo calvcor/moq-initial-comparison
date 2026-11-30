@@ -26,7 +26,7 @@ interface MetricsDashboardProps {
   rtcMetrics: PlayerMetrics;
   players: { dash: boolean; moq: boolean; rtc: boolean };
   rtcServer: RtcServer; // servidor de la rama WebRTC: cambia lo que significan sus campos
-  rtcAudio: boolean; // la emisión lleva audio en WebRTC
+  streamAudio: boolean; // la emisión lleva audio en las tres ramas
   history: {
     labels: string[];
     dashLatency: (number | null)[];
@@ -189,13 +189,13 @@ const MOQ_PAYLOAD_HINT = lang === 'en' ? (
     <p>
       <b>Excludes:</b> MoQ framing, catalog, QUIC headers, UDP/IP, encryption and retransmissions.
     </p>
-    <p>When muted, MoQ does not download the audio; DASH always does. That explains part of the difference between them.</p>
+    <p>When stream audio is enabled, MoQ downloads the audio track even while silent (volume 0), matching DASH and WebRTC.</p>
     {LAYER_WARNING}
   </>
 ) : (
   <>
     <p>
-      <b>Qué mide:</b> carga útil de las pistas que descarga el reproductor: vídeo y, solo si no está silenciado, audio. Media de 10 s.
+      <b>Qué mide:</b> carga útil de las pistas que descarga el reproductor: vídeo y, si la emisión lleva audio, también audio. Media de 10 s.
     </p>
     <p>
       <b>Fuente:</b> contadores de <code>@moq/watch</code>, porque este navegador no implementa <code>WebTransport.getStats()</code>.
@@ -203,7 +203,7 @@ const MOQ_PAYLOAD_HINT = lang === 'en' ? (
     <p>
       <b>No incluye:</b> tramas MoQ, catálogo, cabeceras QUIC, UDP/IP, cifrado ni retransmisiones.
     </p>
-    <p>Silenciado, MoQ no descarga el audio; DASH lo descarga siempre. Parte de la diferencia entre ambos es eso.</p>
+    <p>Con audio en la emisión, MoQ descarga la pista de audio incluso en silencio (volumen 0), igual que DASH y WebRTC.</p>
     {LAYER_WARNING}
   </>
 );
@@ -425,7 +425,7 @@ export const MetricsDashboard: React.FC<MetricsDashboardProps> = ({
   rtcMetrics,
   players,
   rtcServer,
-  rtcAudio,
+  streamAudio,
   history,
   samples,
   anomalies,
@@ -704,7 +704,7 @@ export const MetricsDashboard: React.FC<MetricsDashboardProps> = ({
             </p>
             )
           }
-          networkHint={rtcNetworkHint(rtcServer, rtcAudio)}
+          networkHint={rtcNetworkHint(rtcServer, streamAudio)}
           qualityHint={rtcQualityHint(rtcServer)}
           switchesHint={rtcSwitchesHint(rtcServer)}
           estimateHint={rtcEstimateHint(rtcServer)}

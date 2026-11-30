@@ -941,7 +941,7 @@ const CampaignMonitorPage: React.FC = () => {
   const cfg = status?.config;
   const defaultStream = {
     source: cfg?.source ?? 'file',
-    rtc_audio: cfg?.rtc_audio ?? false,
+    stream_audio: cfg?.stream_audio ?? false,
     rtc_pacing: cfg?.rtc_pacing ?? false,
     gop_size: cfg?.gop_size ?? 60,
     seg_duration: cfg?.seg_duration ?? 2.0,

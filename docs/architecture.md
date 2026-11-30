@@ -260,16 +260,16 @@ Confounders of this variant:
 
 ```bash
 python3 tsgate.py 5003 rtc --udp mediamtx:5003 --first-video          # no audio: path liveudp
-python3 tsgate.py 5003 rtc --udp mediamtx:5013 --first-video --audio  # with rtc_audio: path liveudpa
+python3 tsgate.py 5003 rtc --udp mediamtx:5013 --first-video --audio  # with stream_audio: path liveudpa
 ```
 
 - MediaMTX receives the **top rendition only**, without re-encoding, and serves it over WebRTC. **No adaptation.** The browser negotiates via WHEP (`<host>:8189/<path>/whep` through the router, like mediasoup's signalling; the path is `rtc_path` in `/api/status`) and receives the media directly over UDP 8189, also through the router.
-- **Direct UDP ingest.** MediaMTX listens for MPEG-TS on two paths set in `docker-compose.yml`: `liveudp` (port 5003, video only) and `liveudpa` (5013, video and audio). MediaMTX cannot select tracks, so the gate passes only the first video (and the audio with `rtc_audio`) and rewrites the PMT. Two paths, because MediaMTX fixes a UDP path's tracks the first time it reads it.
+- **Direct UDP ingest.** MediaMTX listens for MPEG-TS on two paths set in `docker-compose.yml`: `liveudp` (port 5003, video only) and `liveudpa` (5013, video and audio). MediaMTX cannot select tracks, so the gate passes only the first video (and the audio with `stream_audio`) and rewrites the PMT. Two paths, because MediaMTX fixes a UDP path's tracks the first time it reads it.
 - **Player**: an `RTCPeerConnection` on a `<video>`, with no settings: the browser decides the jitter buffer. A slider can request a specific one (`jitterBufferTarget`); in "auto" nothing is requested. Metrics come from `getStats()` (bitrate, jitter buffer, lost packets); WebRTC declares no latency relative to live, so that card stays empty.
 
-#### WebRTC audio (`rtc_audio`)
+#### Stream audio (`stream_audio`)
 
-By default WebRTC carries video only. **WebRTC audio (Opus from the source, not re-encoded)** in the panel (`rtc_audio` in `POST /api/config`, CSV column `rtc_audio`) adds the source's Opus track, copied. It is off by default because it changes what is measured: the browser synchronises the two tracks and **delays the video to the audio's jitter buffer**. Measured with MediaMTX in headless Chrome, `jitterBufferTargetDelay` from `getStats()`, no sound on any player:
+By default the master source emits video only, so none of the three branches carries or downloads audio. **Stream audio (Opus 128 kbit/s for all three branches)** in the panel (`stream_audio` in `POST /api/config`, CSV column `stream_audio`) adds the Opus track from the source to DASH, MoQ and WebRTC without re-encoding, and keeps `@moq/watch` subscribed with volume 0 when muted so all three players download and synchronise audio even while silent. It is off by default because it changes what is measured: in WebRTC the browser synchronises the two tracks and **delays the video to the audio's jitter buffer** (and in MoQ `Sync` raises the shared delay to the audio track's catalog jitter). Measured on WebRTC with MediaMTX in headless Chrome, `jitterBufferTargetDelay` from `getStats()`, no sound on any player:
 
 | Source and connection time | Glass-to-glass WebRTC | Video target buffer | Audio target buffer |
 | :--- | :--- | :--- | :--- |

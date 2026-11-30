@@ -65,7 +65,7 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [config, setConfig] = useState<StreamConfig>({
     source: 'file',
-    rtc_audio: false,
+    stream_audio: false,
     rtc_pacing: false,
     gop_size: 60,
     fps: 60,
@@ -186,10 +186,10 @@ export function App() {
   const [audioPlayer, setAudioPlayer] = useState<PlayerId | null>(null);
   const audioPlayerRef = useRef<PlayerId | null>(null);
   audioPlayerRef.current = audioPlayer;
-  const rtcAudio = serverStatus?.config.rtc_audio ?? false;
+  const streamAudio = serverStatus?.config.stream_audio ?? false;
   useEffect(() => {
-    if (audioPlayer === 'rtc' && !rtcAudio) setAudioPlayer(null);
-  }, [audioPlayer, rtcAudio]);
+    if (audioPlayer !== null && !streamAudio) setAudioPlayer(null);
+  }, [audioPlayer, streamAudio]);
 
   const togglePlayer = (id: PlayerId) => {
     const next = { ...players, [id]: !players[id] };
@@ -496,7 +496,7 @@ export function App() {
           {/* Sonido: un solo reproductor a la vez, para no mezclarlos */}
           <span className="text-slate-400 font-medium ml-auto mr-1">{t('Sonido:', 'Audio:')}</span>
           {([null, ...PLAYER_IDS] as (PlayerId | null)[]).map((id) => {
-            const unavailable = id !== null && (!players[id] || (id === 'rtc' && !rtcAudio));
+            const unavailable = id !== null && (!players[id] || !streamAudio);
             const selected = audioPlayer === id;
             return (
               <button
@@ -504,8 +504,8 @@ export function App() {
                 onClick={() => setAudioPlayer(id)}
                 disabled={unavailable}
                 title={
-                  id === 'rtc' && !rtcAudio
-                    ? t('La rama WebRTC va sin audio: actívalo en el panel de control (Audio en WebRTC)', 'The WebRTC branch has no audio: turn it on in the control panel (WebRTC audio)')
+                  id !== null && !streamAudio
+                    ? t('La emisión va sin audio: actívalo en el panel de control (Audio en la emisión)', 'The stream has no audio: turn it on in the control panel (Stream audio)')
                     : id !== null && !players[id]
                       ? t('Reproductor apagado', 'Player off')
                       : undefined
@@ -538,6 +538,7 @@ export function App() {
             timecodes={serverStatus?.timecodes}
             renditions={serverStatus?.config.renditions}
             isStreaming={isStreaming}
+            withAudio={streamAudio}
             audible={audioPlayer === 'moq'}
             onMetricsUpdate={(m) => setMoqMetrics((prev) => ({ ...prev, ...m }))}
           />}
@@ -549,7 +550,7 @@ export function App() {
             server={serverStatus?.rtc_server ?? 'mediamtx'}
             renditions={serverStatus?.config.renditions ?? []}
             signalUrl={rtcSignalUrl(serverStatus)}
-            withAudio={rtcAudio}
+            withAudio={streamAudio}
             streamStartedMs={rtcStreamId}
             audible={audioPlayer === 'rtc'}
             onMetricsUpdate={(m) => setRtcMetrics((prev) => ({ ...prev, ...m }))}
@@ -578,7 +579,7 @@ export function App() {
             rtcMetrics={rtcMetrics}
             players={players}
             rtcServer={serverStatus?.rtc_server ?? 'mediamtx'}
-            rtcAudio={rtcAudio}
+            streamAudio={streamAudio}
             history={history}
             samples={samplesRef.current.filter((r) => r.epoch === measureEpoch)}
             anomalies={serverStatus?.ingest_anomalies}

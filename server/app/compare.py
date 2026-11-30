@@ -182,8 +182,10 @@ def conditions(A: dict, B: dict) -> list[dict]:
         frag = lambda s: "1 frame" if s.get("frag_duration") == 0 else f"{num(s.get('frag_duration'), 1)} s"
         add("segment", t("Segmento de LL-DASH", "LL-DASH segment"), f"{num(sa.get('seg_duration'), 1)} s", f"{num(sb.get('seg_duration'), 1)} s")
         add("fragment", t("Fragmento CMAF", "CMAF fragment"), frag(sa), frag(sb))
+    add("stream_audio", t("Audio en la emisión", "Stream audio"),
+        t("sí", "yes") if sa.get("stream_audio", sa.get("rtc_audio")) else "no",
+        t("sí", "yes") if sb.get("stream_audio", sb.get("rtc_audio")) else "no")
     if "rtc" in (A["player"], B["player"]):
-        add("rtc_audio", t("Audio de WebRTC", "WebRTC audio"), t("sí", "yes") if sa.get("rtc_audio") else "no", t("sí", "yes") if sb.get("rtc_audio") else "no")
         add("rtc_pacing", t("Pacer de la ingesta de WebRTC", "WebRTC ingest pacer"), t("sí", "yes") if sa.get("rtc_pacing") else "no", t("sí", "yes") if sb.get("rtc_pacing") else "no")
         add("rtc_server", t("Servidor WebRTC", "WebRTC server"), A["row"].get("rtc_server"), B["row"].get("rtc_server"))
     add("content", t("Contenido entre pruebas", "Content between runs"), A["plan"].get("content", "continuous"), B["plan"].get("content", "continuous"))

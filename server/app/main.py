@@ -70,7 +70,7 @@ RTP_FIRST_SSRC, RTP_AUDIO_SSRC = 0x11110000, 0x11119999
 
 def rtc_path() -> str:
     """Path de MediaMTX que lleva la emisión de WebRTC con la configuración actual."""
-    return "liveudpa" if current_config.rtc_audio else "liveudp"
+    return "liveudpa" if current_config.stream_audio else "liveudp"
 TSGATE = os.path.join(os.path.dirname(__file__), "tsgate.py")
 # Reloj que usará dash.js; debe ser el mismo con el que se calcula el availabilityStartTime. Lo sirve el origen
 # (origin.py), y la URL es relativa al manifiesto: dash.js la pide por el router, como el vídeo
@@ -142,9 +142,10 @@ class StreamConfig(BaseModel):
     # Con un vídeo en bucle, la suya (60 Big Buck Bunny, 24 Tears of Steel). Con la cámara la fija el servidor
     # al arrancar: la de la cámara.
     fps: int = Field(60, ge=1, le=60)
-    # Audio en la rama WebRTC (el Opus de la fuente, sin recodificar). Desactivado por defecto: el navegador
-    # sincroniza audio y vídeo y retrasa el vídeo (docs/architecture.md)
-    rtc_audio: bool = False
+    # Audio en la emisión (Opus 128 kbit/s desde la fuente maestra para las tres ramas). Desactivado por defecto:
+    # sin audio los tres flujos van solo con vídeo; con audio, los tres reproductores lo descargan y sincronizan
+    # (en WebRTC y MoQ eso sube el búfer objetivo al del audio; docs/architecture.md).
+    stream_audio: bool = False
     # Pacer en la ingesta de mediasoup: el relay reparte el RTP de cada calidad a RTC_PACING_FACTOR veces su bitrate,
     # como un publicador WebRTC, en vez de soltar cada frame de golpe. Experimento declarado, desactivado por defecto
     # (docs/architecture.md); las campañas que no lo indican van sin él. Con MediaMTX no hace nada.
@@ -155,6 +156,14 @@ class StreamConfig(BaseModel):
     frag_duration: float = Field(0.1, ge=0)
     # Escalera de calidades que se codifica en vivo, de mayor a menor. Una sola entrada = sin adaptación.
     renditions: list[Rendition] = Field(default_factory=default_ladder, min_length=1, max_length=5)
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_audio_field(cls, data):
+        # Compatibilidad con configuraciones y planes guardados antes de unificar el selector (rtc_audio -> stream_audio)
+        if isinstance(data, dict) and "stream_audio" not in data and "rtc_audio" in data:
+            return {**data, "stream_audio": data["rtc_audio"]}
+        return data
 
     @model_validator(mode="after")
     def sort_ladder(self):
@@ -509,6 +518,7 @@ def ensure_master_source(force_restart: bool = False):
         font_path = get_font_path()
         fps = current_config.fps
         camera = current_config.source == "camera"
+        with_audio = current_config.stream_audio
         if camera:
             # Cámara: sin -re (ya llega a su ritmo). El filtro fps deja una cadencia constante con las marcas
             # de tiempo de la propia cámara, duplicando o descartando frames si faltan o sobran; después
@@ -525,16 +535,19 @@ def ensure_master_source(force_restart: bool = False):
             # marcas de tiempo de la cámara (async rellena o recorta si se desvían), como el vídeo, que pasa
             # por el filtro fps con las suyas. Si la cámara no tiene micrófono, silencio. La referencia lleva
             # su propio silencio (ver abajo).
-            if (camera_state["probe"] or {}).get("audio"):
-                audio_graph = "[0:a:0]aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo[a]"
+            if with_audio:
+                if (camera_state["probe"] or {}).get("audio"):
+                    audio_graph = "[0:a:0]aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo[a]"
+                else:
+                    audio_graph = "anullsrc=r=48000:cl=stereo,asetpts=N/(SR*TB)[a]"
             else:
-                audio_graph = "anullsrc=r=48000:cl=stereo,asetpts=N/(SR*TB)[a]"
+                audio_graph = ""
         else:
-            # Vídeo y audio se leen por entradas separadas: el fichero los intercala en bloques de 0,5 s y con
-            # una sola entrada a ritmo real el audio llega a ráfagas, el muxer retiene el vídeo hasta tenerlo
-            # y las ramas reciben los frames a trompicones y con retardo añadido.
+            # Con audio, vídeo y audio se leen por entradas separadas: el fichero los intercala en bloques de 0,5 s y
+            # con una sola entrada a ritmo real el audio llega a ráfagas, el muxer retiene el vídeo hasta tenerlo y
+            # las ramas reciben los frames a trompicones y con retardo añadido. Sin audio basta una entrada.
             video = source.VIDEOS[current_config.source]
-            inputs = f"-re -stream_loop -1 -i '{video['path']}' -re -stream_loop -1 -i '{video['path']}' "
+            inputs = f"-re -stream_loop -1 -i '{video['path']}' " + (f"-re -stream_loop -1 -i '{video['path']}' " if with_audio else "")
             # A la cadencia del fichero, sin convertirla; Tears of Steel (1920x800) se lleva a 1920x1080 con
             # bandas negras, como la cámara
             prepare = (f"{video['prepare']}," if video["prepare"] else "") + f"setpts=N/({fps}*TB)"
@@ -542,7 +555,7 @@ def ensure_master_source(force_restart: bool = False):
             # las dos entradas por turnos según sus marcas de tiempo, y el vídeo avanza al compás de los
             # frames de audio de la fuente (24 ms) en vez de al suyo (16,7 ms).
             # El de Tears of Steel va a 44,1 kHz y Opus solo admite 48 kHz y divisores: se remuestrea.
-            audio_graph = "[1:a:0]" + ("aresample=48000," if current_config.source == "tos" else "") + "asetpts=N/(SR*TB)[a]"
+            audio_graph = ("[1:a:0]" + ("aresample=48000," if current_config.source == "tos" else "") + "asetpts=N/(SR*TB)[a]") if with_audio else ""
         clock = (
             f"drawtext=fontfile={font_path}:text='%{{pts\\:hms}}.%{{eif\\:mod(t*1000\\,1000)\\:d\\:3}}':"
             f"fontsize=48:fontcolor=white:box=1:boxcolor=black@0.8:x=60:y=60"
@@ -578,20 +591,22 @@ def ensure_master_source(force_restart: bool = False):
         # y por 5004 al grabador de las pruebas de QoE (qoe.py), que solo escucha mientras graba
         master_cmd = (
             f"ffmpeg {inputs}"
-            f"-filter_complex \"{graph}\" -filter_complex \"{audio_graph}\" "
-            # Silencio aparte para la referencia: solo sirve para que sus PTS se desplacen como los de la
-            # escalera (ver abajo), y así no depende del micrófono de la cámara
-            + ("-filter_complex \"anullsrc=r=48000:cl=stereo,asetpts=N/(SR*TB)[reference_audio]\" " if camera else "")
-            + f"{maps}-map '[a]' "
-            f"-c:v libx264 -preset ultrafast -tune zerolatency -threads 4 "
+            f"-filter_complex \"{graph}\" "
+            + (f"-filter_complex \"{audio_graph}\" " if with_audio else "")
+            # Silencio aparte para la referencia cuando la escalera lleva audio: solo sirve para que sus PTS se
+            # desplacen como los de la escalera (ver abajo), y así no depende del micrófono de la cámara. Sin audio en
+            # la escalera tampoco hace falta.
+            + ("-filter_complex \"anullsrc=r=48000:cl=stereo,asetpts=N/(SR*TB)[reference_audio]\" " if camera and with_audio else "")
+            + f"{maps}" + ("-map '[a]' " if with_audio else "")
+            + f"-c:v libx264 -preset ultrafast -tune zerolatency -threads 4 "
             f"-x264opts \"repeat-headers=1\" "
             f"{rates}-g {current_config.gop_size} -keyint_min {current_config.gop_size} -sc_threshold 0 "
-            f"-r {fps} -c:a libopus -ac 2 -b:a 128k "
+            f"-r {fps} " + ("-c:a libopus -ac 2 -b:a 128k " if with_audio else "")
             # Sin esto el multiplexor retiene cada frame de vídeo hasta tener un paquete de audio posterior,
             # para escribirlos en orden estricto de tiempo, y los frames salen a ráfagas: uno de cada ocho
             # con el doble de separación y huecos de más de 50 ms cada segundo. Con 1 µs escribe cada
             # paquete en cuanto lo tiene.
-            f"-max_interleave_delta 1 "
+            + f"-max_interleave_delta 1 "
             f"-f tee \"[f=mpegts:pes_payload_size=0]udp://127.0.0.1:5001?pkt_size=1316|[f=mpegts:pes_payload_size=0]udp://127.0.0.1:5002?pkt_size=1316|[f=mpegts:pes_payload_size=0]udp://127.0.0.1:5003?pkt_size=1316|[f=mpegts:pes_payload_size=0]udp://127.0.0.1:5004?pkt_size=1316\""
         )
         if camera:
@@ -604,17 +619,16 @@ def ensure_master_source(force_restart: bool = False):
             # escalera a su ritmo. Medido con la cámara a 15 fps (marca quemada -> compuerta):
             # p50 76-106 ms y p95 207-245 ms con la referencia sin zerolatency; 5,4-5,7 y 9,7-9,9 ms con él,
             # lo mismo que sin referencia (5,8-5,9 y 9,8-11,0 ms).
-            # Lleva un audio Opus como el de la escalera solo para que sus PTS coincidan: FFmpeg desplaza cada
-            # salida para que nada empiece en negativo, y el codificador de audio empieza unas muestras antes
-            # (Opus, 312; con AAC serían 1024, 1920 ticks, más de un frame a 60 fps). Sin audio, la referencia
-            # quedaría desplazada respecto al flujo.
+            # Cuando la escalera lleva audio, la referencia lleva un Opus equivalente solo para que sus PTS coincidan:
+            # FFmpeg desplaza cada salida para que nada empiece en negativo, y el codificador de audio empieza unas
+            # muestras antes (Opus, 312). Sin audio en ninguna de las dos, los PTS ya coinciden.
             # Por lo mismo, sin muxdelay ni muxpreload: FFmpeg los suma a los PTS de una salida MPEG-TS
             # (0,7 + 0,5 s), pero no a las del tee. Con ellos la referencia va 36 frames por delante a 30 fps.
             master_cmd += (
-                f" -map '[reference]' -map '[reference_audio]' "
-                f"-c:v libx264 -preset ultrafast -tune zerolatency -qp {REFERENCE_QP} -threads 4 "
+                f" -map '[reference]' " + ("-map '[reference_audio]' " if with_audio else "")
+                + f"-c:v libx264 -preset ultrafast -tune zerolatency -qp {REFERENCE_QP} -threads 4 "
                 f"-x264opts \"repeat-headers=1\" -g {current_config.gop_size} -keyint_min {current_config.gop_size} "
-                f"-sc_threshold 0 -r {fps} -c:a libopus -ac 2 -b:a 128k -max_interleave_delta 1 "
+                f"-sc_threshold 0 -r {fps} " + ("-c:a libopus -ac 2 -b:a 128k " if with_audio else "") + "-max_interleave_delta 1 "
                 f"-muxdelay 0 -muxpreload 0 -f mpegts -pes_payload_size 0 "
                 f"'udp://127.0.0.1:{qoe.REFERENCE_PORT}?pkt_size={188 * 348}'"
             )
@@ -772,12 +786,14 @@ def start_dash():
     # Todas las calidades van en un único AdaptationSet para que dash.js conmute entre ellas.
     # El bitrate se declara porque con -c copy FFmpeg no lo conoce y el manifiesto lo necesita.
     declared = "".join(f"-b:v:{i} {r.bitrate_kbps}k " for i, r in enumerate(current_config.renditions))
+    audio_map = "-map 0:a:0 -c:a copy " if current_config.stream_audio else ""
+    adaptation_sets = "id=0,streams=v id=1,streams=a" if current_config.stream_audio else "id=0,streams=v"
     dash_cmd = (
         f"python3 -u {TSGATE} 5001 dash | "
         f"ffmpeg -y -analyzeduration {int(PROBE_S * 1_000_000)} -i pipe:0 "
-        f"-map 0:v -map 0:a:0 -c:v copy -c:a copy -tag:v avc1 {declared}"
+        f"-map 0:v -c:v copy {audio_map}-tag:v avc1 {declared}"
         # MP4 (CMAF) también para el audio: con Opus, FFmpeg elegiría WebM para esa pista
-        f"-f dash -dash_segment_type mp4 -adaptation_sets 'id=0,streams=v id=1,streams=a' -seg_duration {current_config.seg_duration} "
+        f"-f dash -dash_segment_type mp4 -adaptation_sets '{adaptation_sets}' -seg_duration {current_config.seg_duration} "
         f"{frag_options(current_config.frag_duration)}"
         f"-streaming 1 -ldash 1 -use_template 1 -use_timeline 0 "
         f"-utc_timing_url '{UTC_TIMING_URL}' "
@@ -816,7 +832,7 @@ def start_rtc_mediasoup():
     count = len(current_config.renditions)
     ssrcs = [RTP_FIRST_SSRC + i for i in range(count)]
     body = {"cname": "testbed", "video": {"payloadType": RTP_VIDEO_PAYLOAD, "ssrcs": ssrcs[::-1]}}
-    if current_config.rtc_audio:
+    if current_config.stream_audio:
         body["audio"] = {"payloadType": RTP_AUDIO_PAYLOAD, "ssrc": RTP_AUDIO_SSRC}
     try:
         answer = requests.post(f"{SFU_URL}/ingest", json=body, timeout=5)
@@ -834,7 +850,7 @@ def start_rtc_mediasoup():
         return f"-map {mapping} -c copy -f rtp -ssrc {ssrc} -payload_type {payload} 'rtp://127.0.0.1:{rtp}?pkt_size=1200&rtcpport={rtp + 1}' "
     for i in range(count):
         outputs += output(f"0:v:{i}", ssrcs[i], RTP_VIDEO_PAYLOAD, current_config.renditions[i].bitrate_kbps)
-    if current_config.rtc_audio:
+    if current_config.stream_audio:
         outputs += output("0:a:0", RTP_AUDIO_SSRC, RTP_AUDIO_PAYLOAD)
     pace = f"--pace {RTC_PACING_FACTOR} " if current_config.rtc_pacing else ""
     # Si cae cualquiera de las dos partes, cae el grupo entero y el supervisor rehace la ingesta
@@ -849,7 +865,7 @@ def start_rtc_mediasoup():
 def start_rtc():
     """Empaquetador WebRTC: lleva a MediaMTX la calidad más alta de UDP 5003, sin recodificar.
 
-    El vídeo va tal cual. El audio, el Opus de la fuente, también tal cual, pero solo con rtc_audio; sin él,
+    El vídeo va tal cual. El audio, el Opus de la fuente, también tal cual cuando stream_audio está activo; sin él,
     solo vídeo. La compuerta filtra las pistas y envía el MPEG-TS por UDP a MediaMTX, sin FFmpeg intermedio.
     """
     kill_proc(processes.get("rtc_pipeline"))
@@ -859,7 +875,7 @@ def start_rtc():
         stream_ids["rtc"] = int(started_at["rtc"] * 1000)
         start_rtc_mediasoup()
         return
-    target, audio = (f"{RTC_UDP_HOST}:5013", " --audio") if current_config.rtc_audio else (f"{RTC_UDP_HOST}:5003", "")
+    target, audio = (f"{RTC_UDP_HOST}:5013", " --audio") if current_config.stream_audio else (f"{RTC_UDP_HOST}:5003", "")
     rtc_cmd = f"python3 -u {TSGATE} 5003 rtc --udp {target} --first-video{audio}"
     logger.info("Iniciando Empaquetador WebRTC hacia MediaMTX...")
     launch("rtc_pipeline", rtc_cmd, "/tmp/ffmpeg_rtc.log")
@@ -969,7 +985,7 @@ def start_pipeline(config: Optional[StreamConfig] = None, restart_source: bool =
         need_restart_master = restart_source
         if config:
             if (config.renditions != current_config.renditions or config.gop_size != current_config.gop_size
-                    or config.source != current_config.source):
+                    or config.source != current_config.source or config.stream_audio != current_config.stream_audio):
                 need_restart_master = True
             if config.source == "camera" and config.source == current_config.source:
                 config.fps = current_config.fps  # la cadencia de la cámara la fija el servidor
