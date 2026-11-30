@@ -376,21 +376,41 @@ def timecode_filter(layout: dict, stream: int) -> str:
 
 # Anomalías de ingesta en los logs de FFmpeg (pérdida UDP interna, paquetes corruptos): invalidan la comparación
 ANOMALY_RE = re.compile(rb"buffer overrun|corrupt|continuity check|non[- ]monoton", re.I)
-log_state = {name: {"offset": 0, "count": 0} for name in ("master", "dash", "moq", "rtc")}
+log_state = {name: {"offset": 0, "count": 0, "lock": threading.Lock()} for name in ("master", "dash", "moq", "rtc")}
+# La búsqueda retiene el GIL: por trozos, para no parar el origen DASH ni la API con un log grande por leer
+ANOMALY_CHUNK = 256 * 1024
 
 def count_anomalies(name: str) -> int:
+    """Anomalías en el log de ese proceso desde que arrancó. Solo se lee lo nuevo desde la llamada anterior.
+
+    De uno en uno: se llama desde varios hilos a la vez (cada GET /api/status y el planificador de campañas). Sin el
+    cerrojo, dos que coincidan suman dos veces el mismo avance, el desplazamiento pasa del final del fichero, parece un
+    log truncado y se relee entero; con logs de días, las relecturas se solapan, se repiten sin fin y bloquean el proceso.
+    """
     st = log_state[name]
-    try:
-        with open(f"/tmp/ffmpeg_{name}.log", "rb") as f:
-            if os.fstat(f.fileno()).st_size < st["offset"]:
-                st["offset"], st["count"] = 0, 0  # log truncado: el proceso se ha reiniciado
-            f.seek(st["offset"])
-            data = f.read()
-    except OSError:
+    with st["lock"]:
+        try:
+            with open(f"/tmp/ffmpeg_{name}.log", "rb") as f:
+                size = os.fstat(f.fileno()).st_size
+                if size < st["offset"]:
+                    st["offset"], st["count"] = 0, 0  # log truncado: el proceso se ha reiniciado
+                f.seek(st["offset"])
+                while st["offset"] < size:
+                    data = f.read(min(ANOMALY_CHUNK, size - st["offset"]))
+                    if not data:
+                        break  # truncado mientras se leía: se detecta en la llamada siguiente
+                    # Hasta el último fin de línea (FFmpeg separa con \r las de progreso), para no partir un mensaje
+                    end = max(data.rfind(b"\n"), data.rfind(b"\r")) + 1
+                    if not end:
+                        if len(data) < ANOMALY_CHUNK:
+                            break  # línea a medio escribir: en la llamada siguiente
+                        end = len(data)
+                    st["count"] += len(ANOMALY_RE.findall(data[:end]))
+                    st["offset"] += end
+                    f.seek(st["offset"])
+        except OSError:
+            pass
         return st["count"]
-    st["offset"] += len(data)
-    st["count"] += len(ANOMALY_RE.findall(data))
-    return st["count"]
 
 def get_font_path() -> str:
     font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
