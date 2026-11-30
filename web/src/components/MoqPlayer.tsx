@@ -80,6 +80,7 @@ export const MoqPlayer: React.FC<MoqPlayerProps> = ({
   const [switching, setSwitching] = useState<MoqSwitching>(() => (preset ? (preset.options?.moq_switching ?? 'seamless') : loadSwitching()));
   const switchingSignalRef = useRef(new Signal<MoqSwitching>(switching));
   const [switchingSupported, setSwitchingSupported] = useState<boolean>(__EXPERIMENTS__.moqSwitching);
+  const effectiveSwitching: MoqSwitching = !switchingSupported ? 'seamless' : switching;
   const handleSwitchingChange = (value: MoqSwitching) => {
     setSwitching(value);
     switchingSignalRef.current.set(value);
@@ -88,7 +89,7 @@ export const MoqPlayer: React.FC<MoqPlayerProps> = ({
     } catch (_) {}
   };
   useEffect(() => {
-    onMetricsUpdate({ switching: switchingSupported === false ? null : switching });
+    onMetricsUpdate({ switching: !switchingSupported ? null : switching });
   }, [switching, switchingSupported]);
 
   // Adaptación: 'watch' deja decidir a @moq/watch (el comportamiento que se mide); 'probe' y 'probe2' son el experimento
@@ -539,14 +540,13 @@ export const MoqPlayer: React.FC<MoqPlayerProps> = ({
         >
           <span>{t('Cambio:', 'Switching:')}</span>
           <select
-            value={switching}
-            disabled={switchingSupported === false}
+            value={effectiveSwitching}
             onChange={(e) => handleSwitchingChange(e.target.value as MoqSwitching)}
-            className="bg-slate-900 border border-slate-700 text-slate-200 rounded px-1.5 py-0.5 focus:outline-none focus:border-emerald-500 disabled:opacity-50"
+            className="bg-slate-900 border border-slate-700 text-slate-200 rounded px-1.5 py-0.5 focus:outline-none focus:border-emerald-500"
           >
             <option value="seamless">{t('Sin corte', 'Seamless')}</option>
-            <option value="cancel">{t('Cancelar', 'Cancel')}</option>
-            <option value="priority">{t('Prioridad', 'Priority')}</option>
+            <option value="cancel" disabled={!switchingSupported}>{t('Cancelar', 'Cancel')}{!switchingSupported ? t(' (no con esta versión)', ' (not with this version)') : ''}</option>
+            <option value="priority" disabled={!switchingSupported}>{t('Prioridad', 'Priority')}{!switchingSupported ? t(' (no con esta versión)', ' (not with this version)') : ''}</option>
           </select>
         </label>
         <label className="flex items-center space-x-1.5 whitespace-nowrap" title={t('Auto deja decidir al algoritmo de adaptación del reproductor; fijar una calidad lo desactiva.', 'Auto lets the player\'s adaptation algorithm decide; fixing a rendition disables it.')}>
@@ -576,7 +576,7 @@ export const MoqPlayer: React.FC<MoqPlayerProps> = ({
       </div>
       {showExplain && (
         <div className="px-4 py-3 bg-slate-950/80 border-t border-slate-800/60 text-[11px] leading-relaxed text-slate-400">
-          <MoqExplain abr={effectiveAbr} switching={switching} quality={quality} switchingSupported={switchingSupported} />
+          <MoqExplain abr={effectiveAbr} switching={effectiveSwitching} quality={quality} switchingSupported={switchingSupported} />
         </div>
       )}
     </div>
