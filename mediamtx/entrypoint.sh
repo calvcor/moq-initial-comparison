@@ -5,7 +5,9 @@
 set -e
 # Anota la versión real del binario para que el orquestador la lea sin depender del .env
 if [ -d /run/versions ]; then
-    /mediamtx --version 2>/dev/null | sed 's/^v//' > /run/versions/mediamtx || true
+    ver=$(/mediamtx --version 2>/dev/null || true)
+    ver=${ver#v}
+    [ -n "$ver" ] && printf '%s\n' "$ver" > /run/versions/mediamtx
 fi
 if [ -n "$SERVER_HOST" ]; then
     CERT="/certs/${SERVER_HOST}.crt"

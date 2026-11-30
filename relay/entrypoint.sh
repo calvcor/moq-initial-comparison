@@ -8,7 +8,9 @@ if [ -d /run/versions ]; then
     if [ -s /usr/local/share/moq-relay-build ]; then
         cat /usr/local/share/moq-relay-build > /run/versions/moq_relay
     else
-        /bin/moq-relay --version 2>/dev/null | awk '{print $2}' > /run/versions/moq_relay || true
+        ver=$(/bin/moq-relay --version 2>/dev/null || true)
+        ver=${ver##* }
+        [ -n "$ver" ] && printf '%s\n' "$ver" > /run/versions/moq_relay
     fi
 fi
 if [ -n "$SERVER_HOST" ]; then
