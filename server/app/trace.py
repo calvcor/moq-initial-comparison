@@ -23,6 +23,9 @@ TRACE_PORT = 5010
 FIRST_VIDEO_PID = 0x100  # el stream i de la escalera viaja en el PID 0x100 + i
 KEEP = 3600              # frames por calidad que se recuerdan (60 s a 60 fps)
 PTS_TOLERANCE = 750      # medio frame a 60 fps, en ticks de 90 kHz
+PTS_MOD = 1 << 33        # el PTS en MPEG-TS es de 33 bits (da la vuelta cada ~26,5 h a 90 kHz)
+PTS_HALF = 1 << 32
+PTS_MAX_DRIFT = 60 * 90000  # 60 s en ticks de 90 kHz: descarta PTS corruptos lejos de la fuente
 
 
 class FrameLog:
@@ -34,6 +37,7 @@ class FrameLog:
         self.pts_base = {}  # stream -> PTS del frame 0 de la fuente actual
         # Retraso de la fuente: la marca quemada (hora de pared) menos lo que le toca por su número de frame
         self.frame_ms = 1000 / 60
+        self.ticks = 90000 // 60
         self.lag_base = {}  # stream -> el menor (marca − número × frame_ms) visto desde que arrancó la fuente
 
     def master_restarted(self, fps: int = 60):
@@ -41,6 +45,7 @@ class FrameLog:
             self.stamps = {}
             self.pts_base = {}
             self.frame_ms = 1000 / fps
+            self.ticks = 90000 // fps
             self.lag_base = {}
 
     def add_stamp(self, stream: int, number: int, stamp_ms: float):
@@ -110,18 +115,39 @@ class FrameLog:
             self.frames[branch] = {}
             self.first_pts[branch] = {}
 
+    def _align_pts(self, stream: int, raw_pts: int, base: int) -> tuple[int, int]:
+        """Desenvuelve un PTS de 33 bits al ciclo de 2^33 más cercano a la posición actual de la fuente.
+
+        Devuelve (pts_desenvuelto, pts_aproximado_de_la_fuente).
+        """
+        _, numbers = self.stamps.get(stream, ([], []))
+        approx = base + numbers[-1] * self.ticks if numbers else base
+        pts = approx + ((raw_pts - approx + PTS_HALF) % PTS_MOD - PTS_HALF)
+        return pts, approx
+
     def add(self, message: dict):
         """Guarda la hora de llegada y reenvío de cada frame que envían las compuertas, por PTS y stream."""
         branch = message["b"]
         with self.lock:
-            for pid, pts in message["first"].items():
-                self.first_pts[branch].setdefault(int(pid) - FIRST_VIDEO_PID, pts)
+            for pid, raw_pts in message["first"].items():
+                stream = int(pid) - FIRST_VIDEO_PID
                 # Solo cuenta como frame 0 si aún no hay referencia: se borra al reiniciar la fuente
-                self.pts_base.setdefault(int(pid) - FIRST_VIDEO_PID, pts)
-            for pid, pts, arrived, forwarded in message["frames"]:
-                keys, times = self.frames[branch].setdefault(pid - FIRST_VIDEO_PID, ([], []))
+                base = self.pts_base.setdefault(stream, raw_pts)
+                if stream not in self.first_pts[branch]:
+                    pts, approx = self._align_pts(stream, raw_pts, base)
+                    if abs(pts - approx) <= PTS_MAX_DRIFT:
+                        self.first_pts[branch][stream] = pts
+            for pid, raw_pts, arrived, forwarded in message["frames"]:
+                stream = pid - FIRST_VIDEO_PID
+                base = self.pts_base.get(stream)
+                if base is None:
+                    continue
+                pts, approx = self._align_pts(stream, raw_pts, base)
+                if abs(pts - approx) > PTS_MAX_DRIFT:
+                    continue  # PTS demasiado lejos de la fuente (paquete corrupto o retraso extremo)
+                keys, times = self.frames[branch].setdefault(stream, ([], []))
                 if keys and pts <= keys[-1]:
-                    continue  # fuera de orden: no debería ocurrir sin frames B
+                    continue  # duplicado o fuera de orden: no debería ocurrir sin frames B
                 keys.append(pts)
                 times.append((arrived, forwarded))
                 if len(keys) > KEEP + 600:
