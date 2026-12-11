@@ -25,9 +25,10 @@ master source ─UDP 5006─► TS gate ─► [FFmpeg] ─► moq-cli <version>
 - **Sessions** (left column, fixed while scrolling): the relay, the publisher session and each player session, each with its transport, the negotiated version, the offered ones and the implementations both ends announce in SETUP (`MOQT_IMPLEMENTATION` in MoQ Transport, `IMPLEMENTATION` in moq-lite). The publisher is recognised by its address (the orchestrator's container), so it is labelled even when its version is not decoded. Closed sessions are folded away.
 - **The selected session** (right), in tabs:
   - control messages, in order, with direction (→ client to relay, ← relay to client), the stream they travel on (in both protocols each request has its own bidirectional stream and its reply comes back on it; in moq-lite each stream also starts with its type, shown as a `STREAM` row), the track they refer to and a summary; a click shows every field and the bytes in hex;
-  - tracks and objects, in adjacent columns: the track's groups, the objects of the chosen group (Object ID, the delta that travels on the wire, size, subgroup, FETCH or datagram) and the chosen object's detail (its time when the track declares `ID_TIMESCALE`, its properties and, when its content was kept, the CMAF box tree or the catalog JSON). In moq-lite a track is identified by its broadcast path and name, a group by its start (its first frame's time in the track's `Timescale`, from TRACK_INFO) and a frame by its position in the group; the delta column is then each frame's time difference to the previous one (Δt);
+  - tracks and objects, in adjacent columns: the track's groups, the objects of the chosen group (Object ID, the delta that travels on the wire, size, subgroup, FETCH or datagram) and the chosen object's detail (its time when the track declares `ID_TIMESCALE`, its properties and, when its content was kept, the CMAF box tree or the catalog JSON). In moq-lite a track is identified by its broadcast path and name and a frame by its position in the group; a group is named by its start (its first frame's time in the track's `Timescale`, from TRACK_INFO) in moq-lite-07 and by its sequence number in moq-lite-06; the delta column is then each frame's time difference to the previous one (Δt, signed in moq-lite-06);
   - connection: offered and selected versions, relay URL, page origin, client address, bytes each way and the CONNECT and response headers.
-- When the negotiated version is not decoded (moq-lite before 07, other drafts), the session says so: its messages appear as `UNKNOWN` with their size and bytes, and no tracks or objects are shown. A moq-dev relay picks moq-lite-07 for a client of the same family that offers all its versions; to see MoQ Transport instead, offer only `moq-transport-18`.
+- What each end sends is shown as it is, including choices of the implementations: `moq-cli` 0.22 over moq-lite-06 numbers its groups with their start time (at 90 kHz) instead of 0, 1, 2…, and a moq-dev 0.22 relay sends a moq-lite-06 subscriber every frame time as 0 with a `Timescale` of 1000, so the times shown on that hop are 0.
+- When the negotiated version is not decoded (moq-lite before 06, other drafts), the session says so: its messages appear as `UNKNOWN` with their size and bytes, and no tracks or objects are shown. A moq-dev relay picks moq-lite-07 for a client of the same family that offers all its versions; to see MoQ Transport instead, offer only `moq-transport-18`.
 - **Publisher: command and log**, and what the chosen moq-cli supports.
 
 ## What is kept
@@ -39,7 +40,7 @@ All in memory in the tap, nothing on disk, and lost when it restarts:
 - object content only for the first group of each track in each session, plus any group requested with **Capture next group**;
 - up to 50 sessions; the oldest closed ones are forgotten first, and **Forget closed ones** clears them.
 
-The decoder covers MoQ Transport draft 18 (control messages, setup options, parameters, track and object properties, subgroup, FETCH and datagram objects) and moq-lite-07 (setup, announce, subscribe, track, tracks, probe, auth and goaway streams, and group streams with their frames). Anything else, including other drafts, earlier moq-lite versions and moq-lite datagrams, is shown as type, length and hex or only counted; nothing is guessed. Its details are in `tap/DECODER.md`.
+The decoder covers MoQ Transport draft 18 (control messages, setup options, parameters, track and object properties, subgroup, FETCH and datagram objects) and moq-lite-06 and 07 (setup, announce, subscribe, track, probe and goaway streams, 07's tracks and auth streams, and group streams with their frames). Anything else, including other drafts, moq-lite 01 to 05, moq-lite datagrams and the frames moq-lite-06 returns on a FETCH stream, is shown as type, length and hex or only counted; nothing is guessed. Its details are in `tap/DECODER.md`.
 
 ## Addresses and certificates
 
@@ -56,7 +57,7 @@ The tap listens on **4434/udp** (sessions) and **4434/tcp** (certificate fingerp
 - With raw QUIC the tap, not the relay, picks the version (see above).
 - A browser on a page served from a public origin that connects to a tap on a private address asks for local network access, as with any private relay.
 - External players that add their own path to the relay URL send it to the tap, which forwards it unchanged; relays that only accept the root then reject the session, as they would without the tap.
-- Only MoQ Transport draft 18 and moq-lite-07 are decoded in full. A moq-lite group stream is read once its track's TRACK_INFO (or TRACKS_ADD) has been seen on the same session, since the frame layout depends on its `Timescale` and `Compression`.
+- Only MoQ Transport draft 18 and moq-lite-06 and 07 are decoded in full. A moq-lite-07 group stream is read once its track's TRACK_INFO (or TRACKS_ADD) has been seen on the same session, since the frame layout depends on its `Timescale` and `Compression`; a group that ends first waits for it.
 
 ## API
 

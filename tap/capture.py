@@ -172,8 +172,9 @@ class Capture:
     object_seq: int = 1
     bytes: dict = field(default_factory=lambda: {"down": 0, "up": 0})
     errors: list = field(default_factory=list)
-    lite: Optional[moqlite.LiteSession] = None  # estado de moq-lite-07, si es la versión negociada
+    lite: Optional[moqlite.LiteSession] = None  # estado de moq-lite (06 o 07), si es la versión negociada
     bidi: dict = field(default_factory=dict)  # moq-lite: stream (id del lado del cliente) -> LiteBidi
+    lite_pending: list = field(default_factory=list)  # moq-lite-07: grupos ya cerrados que esperan el TRACK_INFO
 
     def role(self) -> Optional[str]:
         """Publicador si es el del inspector (por su IP), si anuncia o publica, o si el relay le pide pistas; reproductor si
@@ -242,7 +243,7 @@ class CaptureObserver(Observer):
         if c is None:
             return
         c.bytes[direction] += len(data)
-        if moqlite.is_lite07(c.protocol):
+        if moqlite.lite_draft(c.protocol):
             self._lite_stream(c, direction, stream_id, uni, data, end)
             return
         key = (direction, stream_id)
@@ -279,7 +280,7 @@ class CaptureObserver(Observer):
         """moq-lite-07: los unidireccionales, como en draft 18; los bidireccionales, con un decodificador para sus dos
         mitades, porque la respuesta no repite el tipo de stream."""
         if c.lite is None:
-            c.lite = moqlite.LiteSession()
+            c.lite = moqlite.LiteSession(c.protocol)
         try:
             if uni:
                 key = (direction, stream_id)
@@ -290,8 +291,16 @@ class CaptureObserver(Observer):
                     self._data_event(c, st, ev)
                 if end:
                     c.streams.pop(key, None)
-                    for ev in st.decoder.finish() or []:
-                        self._data_event(c, st, ev)
+                    if st.decoder.waiting():
+                        # El TRACK_INFO de su pista puede llegar después del FIN del grupo (van por streams distintos)
+                        c.lite_pending.append(st)
+                        if len(c.lite_pending) > 64:
+                            old = c.lite_pending.pop(0)
+                            for ev in old.decoder.finish() or []:
+                                self._data_event(c, old, ev)
+                    else:
+                        for ev in st.decoder.finish() or []:
+                            self._data_event(c, st, ev)
                 return
             canonical = stream_id if direction == "down" else c.session.up_to_down.get(stream_id, stream_id)
             bidi = c.bidi.get(canonical)
@@ -314,17 +323,21 @@ class CaptureObserver(Observer):
 
     def _lite_retry(self, c: Capture) -> None:
         """Grupos que esperaban el TRACK_INFO de su pista para leer sus frames."""
-        for st in list(c.streams.values()):
-            if isinstance(st.decoder, moqlite.LiteUni) and st.decoder.group is not None and st.decoder.info is None:
+        for st in list(c.streams.values()) + list(c.lite_pending):
+            if isinstance(st.decoder, moqlite.LiteUni) and st.decoder.waiting():
                 for ev in st.decoder.feed(b"", keep_payload=st.keep):
                     self._data_event(c, st, ev)
+        for st in [st for st in c.lite_pending if not st.decoder.waiting()]:
+            c.lite_pending.remove(st)
+            for ev in st.decoder.finish() or []:
+                self._data_event(c, st, ev)
 
     def datagram(self, session: Session, direction: str, data: bytes) -> None:
         c = self.captures.get(session.id)
         if c is None:
             return
         c.bytes[direction] += len(data)
-        if moqlite.is_lite07(c.protocol):
+        if moqlite.lite_draft(c.protocol):
             return  # los datagramas de moq-lite solo se cuentan
         try:
             ev = moqt.decode_datagram(data, c.protocol or "moqt-18")
@@ -508,7 +521,7 @@ class CaptureObserver(Observer):
     def summary(self, c: Capture) -> dict:
         s = c.session
         return {"id": s.id, "path": s.path, "peer": s.peer, "inspector_publisher": bool(s.peer and s.peer in publisher_ips()),
-                "decoded": bool(c.protocol and (moqt.draft_number(c.protocol) == 18 or moqlite.is_lite07(c.protocol))), "started_ms": c.started_ms, "role": c.role(), "transport": c.transport, "offered": c.offered,
+                "decoded": bool(c.protocol and (moqt.draft_number(c.protocol) == 18 or moqlite.lite_draft(c.protocol))), "started_ms": c.started_ms, "role": c.role(), "transport": c.transport, "offered": c.offered,
                 "protocol": c.protocol, "status": c.status, "origin": c.origin, "user_agent": c.user_agent,
                 "upstream_url": c.upstream_url, "closed": c.closed, "bytes": c.bytes, "messages": len(c.messages),
                 "tracks": len(c.tracks), "errors": c.errors[-5:]}
@@ -518,6 +531,8 @@ class CaptureObserver(Observer):
         for t in c.tracks.values():
             out.append({"alias": t.alias, "name": t.name, "namespace": t.namespace, "id_timescale": t.id_timescale,
                         "timescale": t.timescale,
+                        # moq-lite: la 07 nombra cada grupo por su inicio (un instante); la 06, por su secuencia
+                        "group_key": None if c.lite is None else ("sequence" if c.lite.draft == 6 else "start"),
                         "objects": len(t.objects), "groups": list(t.groups.values())[-200:],
                         "first_group": t.first_group, "capture_next": t.capture_next})
         return out

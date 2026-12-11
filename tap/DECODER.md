@@ -1,8 +1,8 @@
 # MoQ inspector decoder
 
-`moqt.py` (MoQ Transport), `lite.py` (moq-lite-07) and `media.py` (payloads) decode what the tap copies, as a pure library: Python 3.12 standard library only, no network or file I/O. The tap feeds each stream's bytes in the order it forwards them and gets back the messages or objects that completed. Run the tests with `python3 -m unittest discover tap/tests`.
+`moqt.py` (MoQ Transport), `lite.py` (moq-lite-06 and 07) and `media.py` (payloads) decode what the tap copies, as a pure library: Python 3.12 standard library only, no network or file I/O. The tap feeds each stream's bytes in the order it forwards them and gets back the messages or objects that completed. Run the tests with `python3 -m unittest discover tap/tests`.
 
-The reference is the text of draft-ietf-moq-transport-18 and moq-dev's implementation (`rs/moq-net/src/ietf` at tag `moq-cli-v0.22.3`); every table in `moqt.py` notes where its values come from. For moq-lite the reference is `drafts/draft-lcurley-moq-lite.md` in moq-dev at the same tag, which describes moq-lite-07. Nothing is guessed: whatever is not recognised is returned as hex, and a field that could not be read is absent, never filled in.
+The reference is the text of draft-ietf-moq-transport-18 and moq-dev's implementation (`rs/moq-net/src/ietf` at tag `moq-cli-v0.22.3`); every table in `moqt.py` notes where its values come from. For moq-lite the reference is `drafts/draft-lcurley-moq-lite.md` in moq-dev: at the same tag for moq-lite-07, and at commit `b51e49bae`, the last one describing it, for moq-lite-06, checked against the version gates of `@moq/net` 0.22.1 (`lite/version.js` and the encoders in `lite/`), which still speaks it. Nothing is guessed: whatever is not recognised is returned as hex, and a field that could not be read is absent, never filled in.
 
 ## Interface
 
@@ -13,9 +13,9 @@ The reference is the text of draft-ietf-moq-transport-18 and moq-dev's implement
 
 `version` is the negotiated ALPN or WebTransport protocol, such as `moqt-18`.
 
-moq-lite-07 (`lite.py`):
+moq-lite (`lite.py`):
 
-- `LiteSession()` holds what one stream needs from others: the track each Subscribe ID names, each track's TRACK_INFO and the announce stream's implicit IDs.
+- `LiteSession(version)`, with the negotiated `moq-lite-06` or `moq-lite-07`, holds what one stream needs from others: the track each Subscribe ID names, each track's TRACK_INFO and the announce stream's implicit IDs.
 - `LiteBidi(session).feed(direction, data)` for both halves of a bidirectional stream. Only its opener writes the stream type, and its replies do not repeat it, so one decoder serves both directions: the first to send bytes is the opener. Messages have the same shape as `ControlDecoder`'s, plus `track` (`path/name`).
 - `LiteUni(session, direction).feed(data, keep_payload=None)` and `.finish()` for unidirectional streams: SETUP, announce messages, or a group (`group_header`, one `object` per frame with `object_id` = its position, `group_end`).
 
@@ -54,9 +54,17 @@ Data: SUBGROUP_HEADER (every valid type: subgroup ID mode, properties, end of gr
 - `ANNOUNCE_START` may copy segments of an earlier announce's path (`Path Base`, `Path Keep`); the full path is rebuilt and reported as `path`.
 - Token values (SETUP `TOKEN`, AUTH) are reported by length only.
 
+## moq-lite-06 points that matter
+
+- Integers are QUIC varints (two length bits), not the leading-ones form.
+- Announcements travel on a bidirectional stream (0x1): ANNOUNCE_REQUEST with the prefix, an untyped ANNOUNCE_OK (Hop ID, Active Count), then typed ANNOUNCE_START (suffix, hop chain, warm and cold route costs), ANNOUNCE_END and ANNOUNCE_UPDATE. The path is the requested prefix plus the suffix.
+- SUBSCRIBE carries priority, max age and one span of groups and frames (end fields are value + 1, 0 = unbounded); its first reply is type 0x0 with the first group delivered (SUBSCRIBE_OK in that draft), and SUBSCRIBE_DROP has an inclusive end and an error code. TRACK_INFO is priority, max age and timescale.
+- A FETCH (0x3) is answered with FRAMEs on the same stream without a header; those bytes are only counted.
+- GROUP names a group by sequence. A FRAME is a zigzag-encoded signed timestamp delta, the payload size and the payload; the first frame's delta is from 0, so it is the absolute time. There is no GROUP_END: a group ends with its stream.
+
 ## Left as hex
 
-- Every message, stream and datagram of any version other than draft 18: drafts 20 and 22 are framed (type, 16-bit length, payload hex) and named by moq-dev's message IDs, which are the same in drafts 18 to 22; draft 23 is framed with its varint length; moq-lite before 07 and unknown versions are passed through as raw chunks; moq-lite-07 datagrams are only counted, and ROUTE, DEAD and DRAIN (sent only between routing relays) are left as hex.
+- Every message, stream and datagram of any version other than draft 18: drafts 20 and 22 are framed (type, 16-bit length, payload hex) and named by moq-dev's message IDs, which are the same in drafts 18 to 22; draft 23 is framed with its varint length; moq-lite 01 to 05 and unknown versions are passed through as raw chunks; moq-lite datagrams and moq-lite-06 FETCH replies are only counted, and ROUTE, DEAD and DRAIN (sent only between routing relays) are left as hex.
 - Unknown message types, unknown message parameters and everything after them in the message, and any bytes left over after a message's last field (`trailing_hex`).
 - Unknown properties, unknown setup options, the HOP_PATH parameter and the parameters moq-dev appends to NAMESPACE with the MoQ Cluster extension.
 - Unknown unidirectional stream types and datagram types, which are reported as invalid.

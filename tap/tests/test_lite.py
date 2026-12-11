@@ -129,5 +129,90 @@ class GroupTest(unittest.TestCase):
         self.assertIn("TRACK_INFO", dec.finish()[0]["reason"])
 
 
+def q(value: int) -> bytes:
+    """Varint de QUIC (moq-lite-06)."""
+    for n, prefix in ((1, 0x00), (2, 0x40), (4, 0x80), (8, 0xC0)):
+        if value < 1 << (8 * n - 2):
+            return (value | (prefix << (8 * n - 8))).to_bytes(n, "big")
+    raise ValueError(value)
+
+
+def qs(text: str) -> bytes:
+    raw = text.encode()
+    return q(len(raw)) + raw
+
+
+def qmsg(body: bytes, type_id: int | None = None) -> bytes:
+    return (q(type_id) if type_id is not None else b"") + q(len(body)) + body
+
+
+def zz(signed: int) -> int:
+    return (signed << 1) ^ (signed >> 63)
+
+
+class Lite06Test(unittest.TestCase):
+    def setUp(self):
+        self.sess = lite.LiteSession("moq-lite-06")
+
+    def test_quic_varint(self):
+        for value in (0, 37, 15293, 494878333, 151288809941952652):
+            self.assertEqual(lite.read_quic_varint(q(value), 0), (value, len(q(value))))
+        self.assertEqual(lite.read_quic_varint(bytes.fromhex("c2197c5eff14e88c"), 0)[0], 151288809941952652)  # RFC 9000 A.1
+
+    def test_setup_hop(self):
+        dec = lite.LiteUni(self.sess, "up")
+        evs = dec.feed(q(0x1) + qmsg(q(1) + q(0x5) + q(2) + q(300)))
+        f = evs[1]["message"]["fields"]
+        self.assertEqual((f["parameters"][0]["name"], f["parameters"][0]["value"]), ("HOP", 300))
+
+    def test_subscribe_and_ok(self):
+        bidi = lite.LiteBidi(self.sess)
+        body = q(3) + qs("testbed/x.hang") + qs("0.m4s") + bytes([5]) + q(1000) + q(0) + q(0) + q(0) + q(0)
+        out = feed_bytewise(bidi, q(0x2) + qmsg(body), "down")
+        f = out[1]["fields"]
+        self.assertEqual((out[1]["type"], f["subscribe_id"], f["track_name"], f["subscriber_max_age_ms"]), ("SUBSCRIBE", 3, "0.m4s", 1000))
+        self.assertIsNone(f["group_end"])
+        out = bidi.feed("up", qmsg(q(812), 0x0) + qmsg(q(5) + q(6) + q(0), 0x2))
+        self.assertEqual([m["type"] for m in out], ["SUBSCRIBE_OK", "SUBSCRIBE_DROP"])
+        self.assertEqual(out[0]["fields"]["group"], 812)
+        self.assertEqual(out[1]["fields"]["group_end"], 6)
+
+    def test_announce_stream(self):
+        bidi = lite.LiteBidi(self.sess)
+        out = bidi.feed("up", q(0x1) + qmsg(qs("testbed")))
+        self.assertEqual(out[1]["fields"]["prefix"], "testbed")
+        start = qmsg(qs("inspect.hang") + q(1) + q(77) + q(0) + q(2 ** 62 - 1), 0x0)
+        out = bidi.feed("down", qmsg(q(99) + q(1)) + start + qmsg(q(0), 0x1))
+        self.assertEqual([m["type"] for m in out], ["ANNOUNCE_OK", "ANNOUNCE_START", "ANNOUNCE_END"])
+        self.assertEqual(out[0]["fields"], {"hop_id": 99, "active_count": 1})
+        self.assertEqual(out[1]["fields"]["path"], "testbed/inspect.hang")
+        self.assertEqual(out[1]["fields"]["hops"], [77])
+        self.assertEqual(out[2]["fields"]["path"], "testbed/inspect.hang")
+
+    def test_group_frames(self):
+        bidi = lite.LiteBidi(self.sess)
+        bidi.feed("down", q(0x2) + qmsg(q(3) + qs("testbed/x.hang") + qs("0.m4s") + bytes([5]) + q(0) * 5))
+        track = lite.LiteBidi(self.sess)
+        track.feed("down", q(0x6) + qmsg(qs("testbed/x.hang") + qs("0.m4s")))
+        track.feed("up", qmsg(bytes([2]) + q(0) + q(90000)))
+        # Grupo 812: el primer frame lleva el instante absoluto; el segundo, +1500; el tercero, -10 (con signo)
+        data = q(0x0) + qmsg(q(3) + q(812) + q(0))
+        data += q(zz(73080000)) + q(3) + b"abc" + q(zz(1500)) + q(2) + b"de" + q(zz(-10)) + q(1) + b"f"
+        evs = feed_bytewise(lite.LiteUni(self.sess, "up"), data)
+        self.assertEqual([e["kind"] for e in evs], ["group_header", "object", "object", "object"])
+        self.assertEqual(evs[0]["group"], 812)
+        self.assertEqual([e["timestamp"] for e in evs[1:]], [73080000, 73081500, 73081490])
+        self.assertEqual(evs[2]["properties"], {"timestamp_delta": 1500})
+        self.assertAlmostEqual(evs[1]["timestamp_s"], 812.0)
+        self.assertEqual(evs[3]["payload"], b"f")
+
+    def test_fetch_reply_is_counted(self):
+        bidi = lite.LiteBidi(self.sess)
+        out = bidi.feed("down", q(0x3) + qmsg(qs("testbed/x.hang") + qs("0.m4s") + bytes([0]) + q(4) + q(0) + q(0)))
+        self.assertEqual((out[1]["type"], out[1]["fields"]["group"]), ("FETCH", 4))
+        self.assertEqual(bidi.feed("up", b"\x01\x02\x03"), [])
+        self.assertEqual(bidi.fetch_bytes, 3)
+
+
 if __name__ == "__main__":
     unittest.main()

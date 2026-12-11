@@ -255,7 +255,7 @@ const TrackExplorer: React.FC<{ sessionId: number; tracks: TapTrack[] }> = ({ se
   const [group, setGroup] = useState<number | null>(null);
   const [object, setObject] = useState<number | null>(null);
   const track = tracks.find((tr) => String(tr.alias) === alias) ?? null;
-  const isLite = track !== null && track.timescale !== null && track.timescale !== undefined;
+  const isLite = track !== null && !!track.group_key;
   const objectsUrl =
     track && group !== null
       ? `/api/inspect/tap/sessions/${sessionId}/objects?${new URLSearchParams({ track: String(track.alias), group: String(group), limit: '2000' })}`
@@ -299,7 +299,14 @@ const TrackExplorer: React.FC<{ sessionId: number; tracks: TapTrack[] }> = ({ se
 
       {track && (
         <>
-          {isLite ? (
+          {isLite && track.group_key === 'sequence' ? (
+            <p className="text-[11px] text-slate-500">
+              {t(
+                `moq-lite-06: un grupo se nombra por su número de secuencia y sus frames por su posición en el grupo (el ID no viaja). Cada frame lleva la diferencia de instante con el anterior, con signo (Δt), en el Timescale de la pista (${track.timescale ?? '?'}); la del primero es su instante absoluto.`,
+                `moq-lite-06: a group is named by its sequence number and its frames by their position in the group (the ID does not travel). Each frame carries the signed time difference to the previous one (Δt), in the track's Timescale (${track.timescale ?? '?'}); the first one's is its absolute time.`,
+              )}
+            </p>
+          ) : isLite ? (
             <p className="text-[11px] text-slate-500">
               {t(
                 `moq-lite: un grupo se nombra por su inicio, el instante de su frame 0 en el Timescale de la pista (${track.timescale ?? '?'}), y sus frames por su posición en el grupo (el ID no viaja). Cada frame lleva la diferencia de instante con el anterior (Δt), salvo el frame 0.`,

@@ -1,10 +1,17 @@
-"""Decodificador de moq-lite-07 para el inspector.
+"""Decodificador de moq-lite (06 y 07) para el inspector.
 
 Biblioteca pura, como moqt.py: el tap le pasa los bytes de cada stream y recibe los mensajes u objetos completos.
 
-Fuente: drafts/draft-lcurley-moq-lite.md de moq-dev en el tag moq-cli-v0.22.3, que describe moq-lite-07 [LITE §x]. Solo
-se decodifica la 07: las anteriores usan el varint de QUIC y otro orden en FRAME [moq-dev coding/varint.rs,
-js/net/src/lite/version.ts hasLengthFirst], y con ellas se entregan los bytes sin trocear.
+Fuentes:
+- moq-lite-07: drafts/draft-lcurley-moq-lite.md de moq-dev en el tag moq-cli-v0.22.3 [LITE §x];
+- moq-lite-06: el mismo draft en el commit b51e49bae de moq-dev, el último que lo describe [LITE06 §x], contrastado con
+  las compuertas de versión de @moq/net 0.22.1 (lite/version.js y los codificadores de lite/), que sigue hablando la 06.
+Las versiones anteriores (01 a 05) no se decodifican: se entregan los bytes sin trocear.
+
+La 06 se diferencia de la 07 en casi todo el cable: varint de QUIC (dos bits de longitud) en vez del de unos iniciales;
+anuncios por un stream bidireccional (0x1) con la cadena de saltos; FETCH por su propio stream (0x3) con los frames de
+respuesta en él; SUBSCRIBE con un intervalo de grupos y frames en vez de rangos; grupos numerados por secuencia; y
+FRAME con el delta de instante con signo (zigzag) y el tamaño al final, sin GROUP_END.
 
 Diferencias con MoQ Transport que condicionan la forma de decodificar:
 - cada stream empieza con su tipo, pero solo lo escribe quien lo abre: la respuesta de un stream bidireccional no lo
@@ -21,11 +28,48 @@ from __future__ import annotations
 
 from moqt import Malformed, NeedMore, Reader, read_varint
 
-VERSION = "moq-lite-07"
+VERSIONS = {"moq-lite-06": 6, "moq-lite-07": 7}
 
 
-def is_lite07(version: str | None) -> bool:
-    return bool(version) and version.strip().strip('"').lower() == VERSION
+def lite_draft(version: str | None) -> int | None:
+    """6 o 7 si la versión negociada es una moq-lite que se decodifica; None si no."""
+    return VERSIONS.get(version.strip().strip('"').lower()) if version else None
+
+
+def read_quic_varint(buf, pos: int) -> tuple[int, int]:
+    """Varint de QUIC (RFC 9000 §16): los dos bits altos dan la longitud, 1, 2, 4 u 8 bytes."""
+    if pos >= len(buf):
+        raise NeedMore()
+    n = 1 << (buf[pos] >> 6)
+    if pos + n > len(buf):
+        raise NeedMore()
+    value = buf[pos] & 0x3F
+    for b in buf[pos + 1 : pos + n]:
+        value = (value << 8) | b
+    return value, pos + n
+
+
+class QuicReader(Reader):
+    """Reader de moqt.py con el varint de QUIC (moq-lite-06)."""
+
+    def varint(self) -> int:
+        try:
+            value, pos = read_quic_varint(self.data, self.pos)
+        except NeedMore:
+            raise Malformed("varint cortado") from None
+        if pos > self.end:
+            raise Malformed("varint cortado")
+        self.pos = pos
+        return value
+
+
+def _reader(draft: int):
+    return QuicReader if draft == 6 else Reader
+
+
+def _zigzag(value: int) -> int:
+    """[LITE06 §FRAME] signed = (unsigned >> 1) ^ -(unsigned & 1)"""
+    return (value >> 1) ^ -(value & 1)
 
 
 # [LITE §Streams]
@@ -48,6 +92,15 @@ OPENER_MESSAGES = {0x2: ("SUBSCRIBE", "SUBSCRIBE_UPDATE"), 0x4: ("PROBE", "PROBE
 # La respuesta: con tipo (tabla) o sin tipo (nombre)
 REPLY_MESSAGES = {0x2: SUBSCRIBE_REPLIES, 0x4: "PROBE", 0x5: "GOAWAY", 0x6: "TRACK_INFO", 0x7: AUTH_REPLIES,
                   0x8: TRACKS_REPLIES, 0x9: "DATAGRAMS_INFO"}
+
+# moq-lite-06 [LITE06 §Streams]: los anuncios y el FETCH van por streams bidireccionales
+BIDI_STREAMS_06 = {0x1: "Announce", 0x2: "Subscribe", 0x3: "Fetch", 0x4: "Probe", 0x5: "Goaway", 0x6: "Track"}
+UNI_STREAMS_06 = {0x0: "Group", 0x1: "Setup"}
+OPENER_MESSAGES_06 = {0x1: ("ANNOUNCE_REQUEST", "ANNOUNCE_REQUEST"), 0x2: ("SUBSCRIBE", "SUBSCRIBE_UPDATE"),
+                      0x3: ("FETCH", "FETCH"), 0x4: ("PROBE", "PROBE"), 0x5: ("GOAWAY", "GOAWAY"), 0x6: ("TRACK", "TRACK")}
+ANNOUNCE_REPLIES_06 = {0x0: "ANNOUNCE_START", 0x1: "ANNOUNCE_END", 0x2: "ANNOUNCE_UPDATE"}  # tras un ANNOUNCE_OK sin tipo
+REPLY_MESSAGES_06 = {0x1: ANNOUNCE_REPLIES_06, 0x2: {0x0: "SUBSCRIBE_OK", 0x1: "SUBSCRIBE_END", 0x2: "SUBSCRIBE_DROP"},
+                     0x3: None, 0x4: "PROBE", 0x5: "GOAWAY", 0x6: "TRACK_INFO"}  # None: frames del FETCH, solo se cuentan
 
 SETUP_PARAMETERS = {0x1: "PROBE", 0x2: "PATH", 0x3: "ROLE", 0x4: "COST", 0x5: "NODE_ID", 0x6: "IMPLEMENTATION",
                     0x7: "TOKEN"}
@@ -138,16 +191,21 @@ def _claim(r: Reader) -> dict:
             "marked": bool(flags & 4), "priority": priority, "chain": chain}
 
 
-def _setup(r: Reader, f: dict) -> None:
-    """[LITE §SETUP]: parámetros id, longitud y valor."""
+def _setup(r: Reader, f: dict, draft: int = 7) -> None:
+    """[LITE §SETUP]: parámetros id, longitud y valor. En la 06, el 0x5 es el Hop ID [LITE06 §Hop Parameter]."""
     params = []
     for _ in range(r.varint()):
         pid = r.varint()
         raw = r.bytes_()
-        p = {"id": pid, "name": SETUP_PARAMETERS.get(pid, f"0x{pid:x}")}
-        v = Reader(raw)
+        names = SETUP_PARAMETERS if draft == 7 else {**{k: v for k, v in SETUP_PARAMETERS.items() if k < 5}, 0x5: "HOP"}
+        p = {"id": pid, "name": names.get(pid, f"0x{pid:x}")}
+        v = _reader(draft)(raw)
         try:
-            if pid in (0x1, 0x3, 0x4):
+            if draft == 6 and pid == 0x5:
+                p["value"] = v.varint()
+            elif draft == 6 and pid > 0x5:
+                p["hex"] = raw.hex()
+            elif pid in (0x1, 0x3, 0x4):
                 n = v.varint()
                 p["value"] = PROBE_LEVELS.get(n, n) if pid == 0x1 else ROLES.get(n, n) if pid == 0x3 else n
             elif pid in (0x2, 0x6):
@@ -167,12 +225,73 @@ def _setup(r: Reader, f: dict) -> None:
             f["implementation"] = p.get("value")
 
 
-def decode_body(name: str, body: bytes, ctx: dict | None = None) -> dict:
+def _hops(r: Reader) -> list:
+    return [r.varint() for _ in range(r.varint())]
+
+
+def _decode_06(name: str, r: Reader, f: dict, ctx: dict | None) -> bool:
+    """Los mensajes de la 06 que no son como en la 07 [LITE06 §Encoding]. False si no es uno de ellos."""
+    if name in ("SUBSCRIBE", "SUBSCRIBE_UPDATE", "FETCH"):
+        if name == "SUBSCRIBE":
+            f["subscribe_id"] = r.varint()
+        if name != "SUBSCRIBE_UPDATE":
+            f["broadcast_path"] = _string(r)
+            f["track_name"] = _string(r)
+        f["subscriber_priority"] = r.u8()
+        if name == "FETCH":
+            f["group"] = r.varint()
+        else:
+            f["subscriber_max_age_ms"] = r.varint()
+            f["group_start"] = r.varint()  # suelo absoluto (0, sin suelo)
+            f["group_end"] = _opt(r.varint())  # inclusivo; ausente = sin fin
+        f["frame_start"] = r.varint()
+        f["frame_end"] = _opt(r.varint())  # inclusivo; ausente = hasta el final del grupo
+    elif name == "TRACK":
+        f["broadcast_path"] = _string(r)
+        f["track_name"] = _string(r)
+    elif name == "TRACK_INFO":
+        f["publisher_priority"] = r.u8()
+        f["publisher_max_age_ms"] = r.varint()
+        f["timescale"] = r.varint()
+    elif name == "SUBSCRIBE_OK":
+        f["group"] = r.varint()  # primer grupo que se entrega
+    elif name == "SUBSCRIBE_DROP":
+        f["group_start"] = r.varint()
+        f["group_end"] = r.varint()  # inclusivo
+        f["error_code"] = r.varint()
+    elif name == "ANNOUNCE_REQUEST":
+        f["prefix"] = _string(r)
+    elif name == "ANNOUNCE_OK":
+        f["hop_id"] = r.varint()
+        f["active_count"] = r.varint()
+    elif name == "ANNOUNCE_START":
+        f["route_prefix_suffix"] = _string(r)
+        f["hops"] = _hops(r)
+        f["warm_route_cost"] = r.varint()
+        f["cold_route_cost"] = r.varint()
+        if ctx is not None:
+            f["path"] = ctx["announce"].start06(ctx.get("prefix"), f["route_prefix_suffix"])
+    elif name in ("ANNOUNCE_END", "ANNOUNCE_UPDATE"):
+        f["announce_id"] = r.varint()
+        if name == "ANNOUNCE_UPDATE":
+            f["hops"] = _hops(r)
+            f["warm_route_cost"] = r.varint()
+            f["cold_route_cost"] = r.varint()
+        if ctx is not None:
+            f["path"] = ctx["announce"].paths.get(f["announce_id"])
+    else:
+        return False
+    return True
+
+
+def decode_body(name: str, body: bytes, ctx: dict | None = None, draft: int = 7) -> dict:
     """Campos de un mensaje por su nombre. ctx lleva el estado que un mensaje necesita de los anteriores."""
-    r = Reader(body)
+    r = _reader(draft)(body)
     f: dict = {}
-    if name == "SETUP":
-        _setup(r, f)
+    if draft == 6 and _decode_06(name, r, f, ctx):
+        pass
+    elif name == "SETUP":
+        _setup(r, f, draft)
     elif name in ("TRACK", "TRACKS", "SUBSCRIBE", "DATAGRAMS"):
         if name in ("SUBSCRIBE", "DATAGRAMS"):
             f["subscribe_id"] = r.varint()
@@ -304,23 +423,31 @@ class AnnounceState:
         self.next_id += 1
         return path
 
+    def start06(self, prefix, suffix) -> str:
+        """[LITE06 §ANNOUNCE_START] la ruta es el prefijo pedido más el sufijo."""
+        parts = [p for p in (prefix, suffix) if isinstance(p, str) and p]
+        path = "/".join(parts)
+        self.paths[self.next_id] = path
+        self.next_id += 1
+        return path
 
-def _split(buf: bytearray, typed: bool):
+
+def _split(buf: bytearray, typed: bool, rv=read_varint):
     """Un mensaje enmarcado del principio del búfer: (tipo o None, cuerpo, bytes consumidos). NeedMore si falta."""
     pos = 0
     type_id = None
     if typed:
-        type_id, pos = read_varint(buf, pos)
-    length, pos = read_varint(buf, pos)
+        type_id, pos = rv(buf, pos)
+    length, pos = rv(buf, pos)
     if len(buf) < pos + length:
         raise NeedMore()
     return type_id, bytes(buf[pos : pos + length]), pos + length
 
 
-def _entry(name: str, type_id, body: bytes, ctx: dict | None = None) -> dict:
+def _entry(name: str, type_id, body: bytes, ctx: dict | None = None, draft: int = 7) -> dict:
     out = {"type": name, "type_id": type_id, "length": len(body), "hex": body.hex()}
     try:
-        out["fields"] = decode_body(name, body, ctx)
+        out["fields"] = decode_body(name, body, ctx, draft)
     except Malformed as e:
         out["fields"] = {"error": str(e)}
     return out
@@ -332,7 +459,13 @@ class LiteSession:
     Los Subscribe ID son de quien se suscribe, así que se guardan con su sentido (down = del cliente al relay).
     """
 
-    def __init__(self):
+    def __init__(self, version: str = "moq-lite-07"):
+        self.draft = lite_draft(version) or 7
+        self.rv = read_quic_varint if self.draft == 6 else read_varint
+        self.bidi_streams = BIDI_STREAMS_06 if self.draft == 6 else BIDI_STREAMS
+        self.uni_streams = UNI_STREAMS_06 if self.draft == 6 else UNI_STREAMS
+        self.opener_messages = OPENER_MESSAGES_06 if self.draft == 6 else OPENER_MESSAGES
+        self.reply_messages = REPLY_MESSAGES_06 if self.draft == 6 else REPLY_MESSAGES
         self.subscriptions: dict[tuple, dict] = {}  # (sentido, subscribe id) -> {path, name, meta}
         self.track_info: dict[tuple, dict] = {}  # (ruta, pista) -> TRACK_INFO
         self.announce = {"down": AnnounceState(), "up": AnnounceState()}
@@ -367,6 +500,8 @@ class LiteBidi:
         self.buf = {"down": bytearray(), "up": bytearray()}
         self.count = {"down": 0, "up": 0}
         self.opener_fields: dict | None = None
+        self.announce = AnnounceState()  # 06: los anuncios van por este stream
+        self.fetch_bytes = 0  # 06: frames de la respuesta a un FETCH, que solo se cuentan
 
     def feed(self, direction: str, data: bytes) -> list[dict]:
         if self.opener_dir is None:
@@ -377,9 +512,10 @@ class LiteBidi:
         while True:
             try:
                 if direction == self.opener_dir and self.stream_type is None:
-                    self.stream_type, n = read_varint(buf, 0)
+                    self.stream_type, n = self.session.rv(buf, 0)
                     del buf[:n]
-                    out.append({"type": f"STREAM {BIDI_STREAMS.get(self.stream_type, hex(self.stream_type))}",
+                    name = self.session.bidi_streams.get(self.stream_type, hex(self.stream_type))
+                    out.append({"type": f"STREAM {name}",
                                 "type_id": self.stream_type, "length": 0, "hex": "", "fields": {}})
                     continue
                 if self.stream_type is None or not buf:
@@ -389,32 +525,46 @@ class LiteBidi:
                 break
             if m is None:
                 break
+            if m == "skip":
+                continue
             out.append(m)
         return out
 
-    def _message(self, direction: str, buf: bytearray) -> dict | None:
+    def _message(self, direction: str, buf: bytearray):
         opener = direction == self.opener_dir
+        sess = self.session
+        ctx = {"announce": self.announce, "prefix": (self.opener_fields or {}).get("prefix")}
         if opener:
-            names = OPENER_MESSAGES.get(self.stream_type)
+            names = sess.opener_messages.get(self.stream_type)
             if names is None:
                 return self._raw(buf)
-            _, body, n = _split(buf, typed=False)
+            _, body, n = _split(buf, False, sess.rv)
             name = names[0] if self.count[direction] == 0 else names[1]
-            m = _entry(name, None, body)
+            m = _entry(name, None, body, ctx, sess.draft)
             if self.count[direction] == 0:
                 self.opener_fields = m["fields"]
         else:
-            reply = REPLY_MESSAGES.get(self.stream_type)
-            if reply is None:
+            if sess.draft == 6 and self.stream_type == 0x3:
+                # [LITE06 §FETCH] la respuesta son frames sin cabecera: se cuentan, no se decodifican
+                self.fetch_bytes += len(buf)
+                del buf[:]
+                return "skip"
+            reply = sess.reply_messages.get(self.stream_type)
+            if reply is None and self.stream_type not in sess.reply_messages:
                 return self._raw(buf)
-            if isinstance(reply, dict):
-                type_id, body, n = _split(buf, typed=True)
+            if sess.draft == 6 and self.stream_type == 0x1 and self.count[direction] == 0:
+                # [LITE06 §ANNOUNCE_OK] la primera respuesta, sin tipo; después, mensajes con tipo
+                type_id = None
+                _, body, n = _split(buf, False, sess.rv)
+                name = "ANNOUNCE_OK"
+            elif isinstance(reply, dict):
+                type_id, body, n = _split(buf, True, sess.rv)
                 name = reply.get(type_id, f"UNKNOWN 0x{type_id:x}")
             else:
                 type_id = None
-                _, body, n = _split(buf, typed=False)
+                _, body, n = _split(buf, False, sess.rv)
                 name = reply
-            m = _entry(name, type_id, body)
+            m = _entry(name, type_id, body, ctx, sess.draft)
         del buf[:n]
         self.count[direction] += 1
         self.session.learn(direction, m["type"], m["fields"], self.opener_fields)
@@ -469,9 +619,13 @@ class LiteUni:
             out.append(ev)
         return out
 
+    def waiting(self) -> bool:
+        """Un grupo de la 07 cuyos frames no se pueden leer hasta que llegue el TRACK_INFO de su pista."""
+        return self.session.draft == 7 and self.stream_type == 0x0 and self.group is not None and self.info is None
+
     def finish(self) -> list[dict]:
         if self.buf and not self.ended:
-            if self.stream_type == 0x0 and self.group is not None and self.info is None:
+            if self.stream_type == 0x0 and self.group is not None and self.info is None and self.session.draft == 7:
                 return [{"kind": "truncated", "reason": "sin TRACK_INFO de la pista: no se pueden leer sus frames",
                          "bytes": len(self.buf)}]
             return [{"kind": "truncated", "bytes": len(self.buf)}]
@@ -479,26 +633,27 @@ class LiteUni:
 
     def _control(self, name: str, type_id, body: bytes) -> dict:
         ctx = {"announce": self.session.announce[self.direction]}
-        m = _entry(name, type_id, body, ctx)
+        m = _entry(name, type_id, body, ctx, self.session.draft)
         return {"kind": "control", "message": m}
 
     def _step(self) -> dict | None:
         if self.ended or not self.buf:
             return None
+        sess = self.session
         if self.stream_type is None:
-            self.stream_type, n = read_varint(self.buf, 0)
+            self.stream_type, n = sess.rv(self.buf, 0)
             del self.buf[:n]
             if self.stream_type != 0x0:
-                name = UNI_STREAMS.get(self.stream_type, hex(self.stream_type))
+                name = sess.uni_streams.get(self.stream_type, hex(self.stream_type))
                 return {"kind": "control", "message": {"type": f"STREAM {name}", "type_id": self.stream_type,
                                                        "length": 0, "hex": "", "fields": {}}}
             return self._step()
         if self.stream_type == 0x1:
-            _, body, n = _split(self.buf, typed=False)
+            _, body, n = _split(self.buf, False, sess.rv)
             del self.buf[:n]
             return self._control("SETUP", None, body)
-        if self.stream_type == 0x3:
-            type_id, body, n = _split(self.buf, typed=True)
+        if self.stream_type == 0x3 and sess.draft == 7:
+            type_id, body, n = _split(self.buf, True, sess.rv)
             del self.buf[:n]
             return self._control(ANNOUNCE_MESSAGES.get(type_id, f"UNKNOWN 0x{type_id:x}"), type_id, body)
         if self.stream_type == 0x0:
@@ -511,12 +666,14 @@ class LiteUni:
     def _group_step(self) -> dict | None:
         if self.group is None:
             # [LITE §GROUP]
-            _, body, n = _split(self.buf, typed=False)
+            _, body, n = _split(self.buf, False, self.session.rv)
             del self.buf[:n]
-            r = Reader(body)
+            r = _reader(self.session.draft)(body)
+            # En la 06, el segundo campo es la secuencia del grupo [LITE06 §GROUP]; en la 07, su inicio
             self.group = {"subscribe_id": r.varint(), "group_start": r.varint(), "frame_start": r.varint()}
             self.frame = self.group["frame_start"]
-            self.timestamp = self.group["group_start"]
+            # 07: el instante parte del inicio del grupo; 06: el primer delta es desde 0 [LITE06 §FRAME]
+            self.timestamp = self.group["group_start"] if self.session.draft == 7 else 0
             self.sub = self.session.subscription(self.direction, self.group["subscribe_id"])
             track = f"{self.sub['path']}/{self.sub['name']}" if self.sub else None
             return {"kind": "group_header", "subscribe_id": self.group["subscribe_id"], "group": self.group["group_start"],
@@ -524,9 +681,30 @@ class LiteUni:
                     "name": self.sub and self.sub["name"]}
         if self.info is None:
             self.info = self.session.info(self.sub)
-            if self.info is None:
-                return None  # se espera al TRACK_INFO; se reintenta con los bytes siguientes
+        if self.session.draft == 6:
+            return self._frame06()  # la forma del FRAME no depende del TRACK_INFO; el instante en segundos, sí
+        if self.info is None:
+            return None  # se espera al TRACK_INFO; se reintenta con los bytes siguientes
         return self._frame()
+
+    def _frame06(self) -> dict | None:
+        """[LITE06 §FRAME] delta de instante con signo (zigzag), tamaño y payload; el grupo acaba con el FIN."""
+        buf = self.buf
+        zz, pos = read_quic_varint(buf, 0)
+        size, pos = read_quic_varint(buf, pos)
+        if len(buf) < pos + size:
+            raise NeedMore()
+        payload = bytes(buf[pos : pos + size]) if self.keep_payload else None
+        del buf[: pos + size]
+        delta = _zigzag(zz)
+        self.timestamp += delta
+        timescale = (self.info or {}).get("timescale") or 0
+        obj = {"kind": "object", "group": self.group["group_start"], "subgroup": None, "object_id": self.frame,
+               "id_delta": None, "status": None, "payload_len": size, "payload": payload,
+               "properties": {"timestamp_delta": delta}, "timestamp": self.timestamp,
+               "timestamp_s": self.timestamp / timescale if timescale else None, "compressed": False}
+        self.frame += 1
+        return obj
 
     def _frame(self) -> dict | None:
         """[LITE §FRAME, §GROUP_END]"""

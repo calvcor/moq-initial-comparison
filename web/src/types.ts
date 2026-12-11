@@ -722,6 +722,7 @@ export interface TapTrack {
   namespace: string | null;
   id_timescale: number | null;
   timescale: number | null; // moq-lite: Timescale del TRACK_INFO
+  group_key: 'start' | 'sequence' | null; // moq-lite: 07 nombra el grupo por su inicio; 06, por su secuencia
   objects: number;
   groups: TapGroup[];
   first_group: number | null;
