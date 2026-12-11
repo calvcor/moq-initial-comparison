@@ -50,6 +50,9 @@ installed = {
     # Compilado desde un commit (MOQ_CLI_FROM=git en el Dockerfile), su --version no lo identifica: git@<commit>
     "moq_cli": read_version_file("/usr/local/share/moq-cli-build")
     or run_version(["moq", "--version"], r"moq (\S+)"),
+    # moq-cli de la rama de carga (moq-load), aparte del de la comparación; no entra en el panel ni en el CSV de esta
+    "moq_load_cli": read_version_file("/usr/local/share/moq-load-cli-build")
+    or run_version(["moq-load", "--version"], r"moq (\S+)"),
     "mediamtx": read_version_file("/run/versions/mediamtx"),
     "mediasoup": sfu_version(),
     "ffmpeg": run_version(["ffmpeg", "-version"], r"ffmpeg version (\d+(?:\.\d+)+)"),

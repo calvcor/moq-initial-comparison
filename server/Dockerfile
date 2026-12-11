@@ -73,6 +73,26 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,targe
 
 FROM moqcli-${MOQ_CLI_FROM} AS moqcli
 
+# moq-cli de la rama de carga (docs/load-testing.md), aparte del publicador de la comparación: un binario publicado,
+# fijado por versión (MOQ_LOAD_CLI_VERSION en el .env), instalado como moq-load. Va de la mano de la versión de los
+# relays externos: moq-cli marca el tiempo de cada objeto con una extensión propia de moq-dev que cambia entre
+# versiones, y con un relay de otra (p. ej. moq-cli c19c723 frente a moq-relay 0.22.0) los objetos CMAF llegan al
+# reproductor con timestamp 0. Necesita `import fmp4 --cmaf`. Cambiarlo no toca la comparación.
+FROM python:3.12-slim AS moqcli-load
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+ARG MOQ_LOAD_CLI_VERSION=0.22.3
+RUN set -e; \
+    VER="${MOQ_LOAD_CLI_VERSION}"; \
+    case "$(uname -m)" in aarch64) TRIPLE=aarch64-unknown-linux-gnu ;; *) TRIPLE=x86_64-unknown-linux-gnu ;; esac; \
+    URL="https://github.com/moq-dev/moq/releases/download/moq-cli-v${VER}/moq-cli-v${VER}-${TRIPLE}.tar.gz"; \
+    echo "Descargando moq-cli ${VER} para la rama de carga desde $URL..."; \
+    curl -fsSL "$URL" -o /tmp/moq.tar.gz; \
+    tar -xzf /tmp/moq.tar.gz -C /tmp; \
+    install -m 755 /tmp/moq-cli-*/bin/moq /usr/local/bin/moq-load; \
+    rm -rf /tmp/moq*; \
+    mkdir -p /usr/local/share && printf '%s' "${VER}" > /usr/local/share/moq-load-cli-build
+
 FROM python:3.12-slim
 
 # Instalar FFmpeg, fuentes tipográficas para drawtext, openssl, ca-certificates y tar
@@ -89,6 +109,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # moq-cli: el publicador de MoQ, de una de las dos etapas de arriba según MOQ_CLI_FROM
 COPY --from=moqcli /usr/local/bin/moq /usr/local/bin/moq
 COPY --from=moqcli /usr/local/share/moq-cli-build /usr/local/share/moq-cli-build
+# moq-load: el moq-cli de la rama de carga, de la etapa moqcli-load
+COPY --from=moqcli-load /usr/local/bin/moq-load /usr/local/bin/moq-load
+COPY --from=moqcli-load /usr/local/share/moq-load-cli-build /usr/local/share/moq-load-cli-build
 
 COPY --from=vmaf /usr/local/bin/vmaf /usr/local/bin/vmaf
 

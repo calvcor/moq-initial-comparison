@@ -148,6 +148,7 @@ Every third-party component is pinned; nothing updates on its own. Changing a ve
 | `MOQ_CLI_FROM` | `release` | MoQ publisher (moq-cli): `release` or `git` (built from `MOQ_CLI_COMMIT`; several GB of RAM) |
 | `MOQ_CLI_VERSION` | `0.14.7` | Published moq-cli version |
 | `MOQ_CLI_COMMIT` | `bc64b9c52561209322dcb8dec9992bf867f499f7` | moq-dev/moq commit for moq-cli |
+| `MOQ_LOAD_CLI_VERSION` | `0.22.3` | Published moq-cli version for the load branch, installed as `moq-load` ([load-testing.md](load-testing.md)); independent of the comparison's publisher |
 | `MOQ_WATCH_FROM` | `release` | Browser player `@moq/watch` and its `@moq/*` packages: `release` (npm, locked in `web/package-lock.json`) or `git` (built from `MOQ_WATCH_COMMIT`) |
 | `MOQ_WATCH_COMMIT` | `bc64b9c52561209322dcb8dec9992bf867f499f7` | moq-dev/moq commit for the player |
 | `MOQ_WATCH_PATCHES` | `1` | With `git`: `1` applies `web/patches/` (written for the default commit; the build fails if they do not apply), `0` applies none |

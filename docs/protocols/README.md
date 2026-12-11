@@ -24,6 +24,7 @@ All third-party components are pinned; nothing updates on its own. The versions 
 | :--- | :--- | :--- |
 | MoQ relay (`moqdev/moq-relay`) | 0.17.9 (published image); or built from commit `c19c723` with `MOQ_RELAY_FROM=git` | `docker-compose.yml`, `relay/Dockerfile` |
 | MoQ publisher (`moq-cli`) | 0.14.7 (published); or built from a commit with `MOQ_CLI_FROM=git` (default commit `bc64b9c`) | `server/Dockerfile` |
+| Load-branch publisher (`moq-cli`, installed as `moq-load`) | 0.22.3 (published) | `server/Dockerfile`, `MOQ_LOAD_CLI_VERSION` |
 | MoQ player (`@moq/watch` / `@moq/net` / `@moq/hang`) | 0.6.3 / 0.4.4 / 0.5.3 (npm lockfile); or built from a commit with `MOQ_WATCH_FROM=git` (default commit `bc64b9c`, with the patches in `web/patches/`) | `web/package-lock.json`, `web/Dockerfile` |
 | DASH player (`dashjs`) | 5.2.1 | `web/package.json` |
 | WebRTC server, default (`mediasoup` / `mediasoup-client`) | 3.32.1 / 3.26.0 | `sfu/package.json`, `web/package.json` |

@@ -184,6 +184,8 @@ services:
         MOQ_CLI_FROM: ${MOQ_CLI_FROM:-release}
         MOQ_CLI_VERSION: ${MOQ_CLI_VERSION:-latest}
         MOQ_CLI_COMMIT: ${MOQ_CLI_COMMIT:-bc64b9c52561209322dcb8dec9992bf867f499f7}
+        # moq-cli de la rama de carga (moq-load), aparte del de la comparación: va con la versión de los relays externos
+        MOQ_LOAD_CLI_VERSION: ${MOQ_LOAD_CLI_VERSION:-0.22.3}
     container_name: testbed-orchestrator
     init: true  # recoge los procesos FFmpeg huérfanos al reiniciar pipelines
     environment:

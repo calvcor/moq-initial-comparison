@@ -1016,7 +1016,7 @@ def load_view() -> dict:
         "connect_version": load.CONNECT_VERSION,
         "port": load.LOAD_PORT,
         "cmaf_supported": load.cmaf_supported(),
-        "publisher": versions.installed.get("moq_cli"),
+        "publisher": versions.installed.get("moq_load_cli"),
         "stream": {"renditions": [r.model_dump() for r in current_config.renditions], "audio": current_config.stream_audio,
                    "fps": current_config.fps, "gop_size": current_config.gop_size, "source": current_config.source},
         "log": load.log_tail(LOAD_LOG),
@@ -1047,7 +1047,7 @@ def post_load_start(config: Optional[load.LoadConfig] = None):
     if running or campaigns.preview_view():
         raise HTTPException(status_code=409, detail="Hay una campaña de medida en marcha, en pausa o en vista previa: termínala antes de pasar a modo carga")
     if not load.cmaf_supported():
-        raise HTTPException(status_code=409, detail="El moq-cli de la imagen no tiene «import fmp4 --cmaf»: hace falta el de main desde c19c723 (MOQ_CLI_FROM=git; docs/load-testing.md)")
+        raise HTTPException(status_code=409, detail="La imagen no tiene el moq-cli de la rama de carga (moq-load) con «import fmp4 --cmaf»: reconstruye el orquestador (MOQ_LOAD_CLI_VERSION; docs/load-testing.md)")
     config = config or load.state.config
     if not config.relay_url:
         raise HTTPException(status_code=422, detail="Falta el relay en el que publicar")

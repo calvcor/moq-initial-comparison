@@ -64,7 +64,7 @@ cerrar una versión, se publica solo esa instantánea en un repositorio nuevo.
 | Dashboard | `web/` (React + Vite) | Reproductores (cada uno se puede apagar; el CSV registra los activos en `players`), medidor, esquema de etapas, CSV |
 | Campañas | `server/app/campaign.py`, `web/src/components/Campaign*.tsx`, `scripts/campaign-worker.mjs` | Baterías desatendidas; el servidor lleva red y emisión, el navegador (la página o Chrome headless con el script) es el trabajador (docs/campaigns.md). Con `workers` en el plan, un trabajador independiente por reproductor (`--name`), headless o en quiosco, con la ventana de la calidad más alta; con `parallel` y `worker_pool`, cada prueba toma uno libre y se miden a la vez las de la misma emisión, cada trabajador con su red en su propia cola del router (por IP: dos con la misma no van a la vez); sin ellos, un único trabajador. Cada prueba guarda su trabajador. Mientras corre, la API manual responde 409 |
 | Versiones | `server/app/versions.py`, `web/src/components/VersionsPanel.tsx` | Instalado frente a última publicada |
-| Rama de carga | `server/app/load.py`, `web/src/components/LoadCampaignPage.tsx` (`/load`) | Pruebas de carga de relays MoQ externos (docs/load-testing.md). Modo carga: solo esta rama (UDP 5006 → compuerta → FFmpeg a fMP4 → `moq import fmp4 --cmaf`, draft 18, al relay configurado); DASH, MoQ y WebRTC parados. La fuente maestra es la misma en los dos modos. Necesita moq-cli de `main` desde `c19c723` |
+| Rama de carga | `server/app/load.py`, `web/src/components/LoadCampaignPage.tsx` (`/load`) | Pruebas de carga de relays MoQ externos (docs/load-testing.md). Modo carga: solo esta rama (UDP 5006 → compuerta → FFmpeg a fMP4 → `moq-load import fmp4 --cmaf`, draft 18, al relay configurado); DASH, MoQ y WebRTC parados. La fuente maestra es la misma en los dos modos. `moq-load` es otro moq-cli, una release fijada con `MOQ_LOAD_CLI_VERSION`, de la familia de los relays externos: con otra versión, los objetos CMAF llegan al reproductor con timestamp 0 |
 
 ## Desarrollo local
 
@@ -128,7 +128,8 @@ cerrar una versión, se publica solo esa instantánea en un repositorio nuevo.
 
 ## Versiones de terceros
 
-- Todo va fijado: relay y MediaMTX en `docker-compose.yml`, moq-cli en `server/Dockerfile`, librerías
+- Todo va fijado: relay y MediaMTX en `docker-compose.yml`, moq-cli en `server/Dockerfile` (y aparte el de la rama de
+  carga, `moq-load`, con `MOQ_LOAD_CLI_VERSION`), librerías
   del navegador en `web/package-lock.json`. Nada se actualiza solo. Ojo: con `MOQ_WATCH_FROM=git` el lockfile
   se descarta al construir y mandan los rangos de `web/package.json`; por eso `dash.js` va con la versión exacta.
 - moq-cli se puede compilar desde un commit con `MOQ_CLI_FROM=git` y `MOQ_CLI_COMMIT` en el `.env`

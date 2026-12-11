@@ -3,7 +3,8 @@
 Lee la salida UDP 5006 de la fuente maestra, la misma emisión que las otras ramas, y la publica con moq-cli en un relay
 externo y configurable: MoQ Transport draft 18 y empaquetado CMAF (un fragmento por objeto). moq-cli solo publica CMAF
 desde MP4 fragmentado (`import fmp4 --cmaf`; `import ts` publica siempre legacy), así que el MPEG-TS se pasa antes a
-MP4 fragmentado, sin recodificar. `--cmaf` existe desde el moq-cli de main c19c723; el publicado no lo tiene.
+MP4 fragmentado, sin recodificar. El moq-cli de esta rama es otro binario (moq-load, una release fijada con
+MOQ_LOAD_CLI_VERSION), de la misma familia que los relays externos: el de la comparación no se toca.
 
 En modo carga solo corre esta rama: los empaquetadores de DASH, MoQ y WebRTC se paran. La fuente maestra es la misma
 en los dos modos (el tee siempre emite a 5006; sin nadie escuchando, el núcleo descarta los datagramas).
@@ -27,6 +28,9 @@ LOAD_PORT = 5006
 LOAD_FILE = os.path.join(os.path.dirname(VIDEO_FILE), "load-config.json")
 # Versión de MoQ Transport con la que se conecta el publicador (docs/load-testing.md)
 CONNECT_VERSION = "moq-transport-18"
+# El moq-cli de esta rama, aparte del de la comparación (`moq`): una release fijada con MOQ_LOAD_CLI_VERSION
+# (server/Dockerfile), de la misma familia que los relays externos
+LOAD_CLI = "moq-load"
 
 # moqt://host[:puerto][/ruta] (QUIC directo) o https://host[:puerto][/ruta] (WebTransport). Sin puerto se guarda con el
 # 443, para que la URL publicada no dependa del puerto por defecto de cada esquema en moq-cli
@@ -120,7 +124,7 @@ def command(tsgate: str, config: LoadConfig, audio: bool, probe_s: float) -> str
         f"-movflags +empty_moov+default_base_moof+separate_moof -frag_duration {FRAG_DURATION_US} -flush_packets 1 -f mp4 pipe:1"
     )
     publisher = (
-        f"moq --connect '{config.relay_url}' --connect-version {CONNECT_VERSION} "
+        f"{LOAD_CLI} --connect '{config.relay_url}' --connect-version {CONNECT_VERSION} "
         f"--broadcast '{config.namespace}' import fmp4 --cmaf"
     )
     # Cada etapa anota en el log su código de salida al terminar (a stderr: stdout es el flujo), para saber cuál cae
@@ -140,11 +144,11 @@ _cmaf_support: Optional[bool] = None
 
 
 def cmaf_supported() -> bool:
-    """Si el moq-cli de la imagen tiene `import fmp4 --cmaf` (el de main desde c19c723 sí; el publicado, no)."""
+    """Si la imagen tiene el moq-cli de la rama de carga (moq-load) y este tiene `import fmp4 --cmaf`."""
     global _cmaf_support
     if _cmaf_support is None:
         try:
-            out = subprocess.run(["moq", "import", "fmp4", "--help"], capture_output=True, text=True, timeout=10, env=cli_env())
+            out = subprocess.run([LOAD_CLI, "import", "fmp4", "--help"], capture_output=True, text=True, timeout=10, env=cli_env())
             _cmaf_support = "--cmaf" in out.stdout + out.stderr
         except Exception as e:
             logger.warning(f"No se pudo consultar la ayuda de moq-cli: {e}")

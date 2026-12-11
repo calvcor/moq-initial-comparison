@@ -165,8 +165,8 @@ export const LoadCampaignPage: React.FC = () => {
           {state && !state.cmaf_supported && (
             <div className="px-3 py-2 rounded-lg border border-rose-500/40 bg-rose-950/40 text-xs text-rose-200">
               {t(
-                'El moq-cli de este servidor no tiene «import fmp4 --cmaf»: hace falta el de main desde c19c723 (MOQ_CLI_FROM=git en el .env).',
-                'This server’s moq-cli lacks “import fmp4 --cmaf”: it needs moq-cli from main, c19c723 or later (MOQ_CLI_FROM=git in .env).',
+                'Este servidor no tiene el moq-cli de la rama de carga (moq-load) con «import fmp4 --cmaf»: hay que reconstruir el orquestador (MOQ_LOAD_CLI_VERSION en el .env).',
+                'This server lacks the load branch’s moq-cli (moq-load) with “import fmp4 --cmaf”: rebuild the orchestrator (MOQ_LOAD_CLI_VERSION in .env).',
               )}
             </div>
           )}
