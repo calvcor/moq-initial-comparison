@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, ArrowRight, Camera } from 'lucide-react';
+import { Camera } from 'lucide-react';
 import type { TapMessage, TapObject, TapSession, TapSessionDetail, TapTrack } from '../types';
 import { t } from '../lib/i18n';
 
@@ -134,7 +134,7 @@ export const SessionDetail: React.FC<{ id: number }> = ({ id }) => {
           </button>
         ))}
       </div>
-      {tab === 'messages' && <MessageList messages={messages} started={detail.capture_origin_ms ?? detail.started_ms} />}
+      {tab === 'messages' && <MessageList messages={messages} started={detail.capture_origin_ms ?? detail.started_ms} client={roleLabel(detail.role, detail.decoded)} />}
       {tab === 'tracks' && <TrackExplorer sessionId={id} tracks={detail.tracks} />}
       {tab === 'connection' && (
         <div className="space-y-3">
@@ -150,7 +150,7 @@ export const SessionDetail: React.FC<{ id: number }> = ({ id }) => {
               k={t('Inicio de la sesión', 'Session start')}
               v={`${fmtMs(detail.started_ms - (detail.capture_origin_ms ?? detail.started_ms))} (${clock(detail.started_ms)})`}
             />
-            <KV k={t('Bytes →relay / ←relay', 'Bytes →relay / ←relay')} v={`${fmtBytes(detail.bytes.down)} / ${fmtBytes(detail.bytes.up)}`} />
+            <KV k={t('Bytes hacia el relay / desde el relay', 'Bytes to the relay / from the relay')} v={`${fmtBytes(detail.bytes.down)} / ${fmtBytes(detail.bytes.up)}`} />
           </div>
           {detail.transport === 'quic' && (
             <p className="text-[11px] text-slate-500">
@@ -197,23 +197,33 @@ function summary(m: TapMessage): string {
   return parts.join('  ');
 }
 
-const MessageList: React.FC<{ messages: TapMessage[]; started: number }> = ({ messages, started }) => {
+const MessageList: React.FC<{ messages: TapMessage[]; started: number; client: string }> = ({ messages, started, client }) => {
   const [open, setOpen] = useState<number | null>(null);
+  // Sentido de cada mensaje con los nombres de los extremos: el cliente de esta sesión (publicador o reproductor) y el relay
+  const toRelay = `${client} → relay`;
+  const fromRelay = `relay → ${client}`;
   return (
     <div className="space-y-3">
       <p className="text-[11px] text-slate-500">
         {t(
-          'Tiempo: cuándo recibió el tap los bytes de cada mensaje, con su propio reloj, contado desde el inicio de la captura (el mismo origen en todas las sesiones, así que se pueden comparar entre tramos; pasa el ratón por encima para ver la hora). Los mensajes de control no llevan hora propia. → va del cliente al relay; ← del relay al cliente. En draft 18 y en moq-lite cada petición (SUBSCRIBE, FETCH...) va por su propio stream bidireccional y la respuesta vuelve por él: la columna Stream los empareja. Pulsa un mensaje para ver sus campos y sus bytes.',
-          'Time: when the tap received each message’s bytes, by its own clock, counted from the start of the capture (the same origin for every session, so hops can be compared; hover to see the clock time). Control messages carry no time of their own. → goes from the client to the relay; ← from the relay to the client. In draft 18 and moq-lite each request (SUBSCRIBE, FETCH...) has its own bidirectional stream and the reply comes back on it: the Stream column pairs them. Click a message to see its fields and bytes.',
+          'Tiempo: cuándo recibió el tap los bytes de cada mensaje, con su propio reloj, contado desde el inicio de la captura (el mismo origen en todas las sesiones, así que se pueden comparar entre tramos; pasa el ratón por encima para ver la hora). Los mensajes de control no llevan hora propia. En draft 18 y en moq-lite cada petición (SUBSCRIBE, FETCH...) va por su propio stream bidireccional y la respuesta vuelve por él: la columna Stream los empareja. Pulsa un mensaje para ver sus campos y sus bytes.',
+          'Time: when the tap received each message’s bytes, by its own clock, counted from the start of the capture (the same origin for every session, so hops can be compared; hover to see the clock time). Control messages carry no time of their own. In draft 18 and moq-lite each request (SUBSCRIBE, FETCH...) has its own bidirectional stream and the reply comes back on it: the Stream column pairs them. Click a message to see its fields and bytes.',
         )}
       </p>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-400">
+        <span>{t('Sentido (el tap está en medio y ve los dos):', 'Direction (the tap sits in between and sees both):')}</span>
+        <span className="font-mono text-sky-300">{toRelay}</span>
+        <span>{t('lo envía este cliente', 'sent by this client')}</span>
+        <span className="font-mono text-amber-300">{fromRelay}</span>
+        <span>{t('lo envía el relay', 'sent by the relay')}</span>
+      </div>
       <div className="max-h-[65vh] overflow-auto">
         <table className="w-full text-xs">
           <thead className="text-slate-500 text-left sticky top-0 bg-slate-900">
             <tr>
               <th className="py-1 pr-3">#</th>
               <th className="pr-3">{t('Tiempo', 'Time')}</th>
-              <th className="pr-3" />
+              <th className="pr-3">{t('Sentido', 'Direction')}</th>
               <th className="pr-3">Stream</th>
               <th className="pr-3">{t('Tipo', 'Type')}</th>
               <th className="pr-3">{t('Pista', 'Track')}</th>
@@ -229,8 +239,8 @@ const MessageList: React.FC<{ messages: TapMessage[]; started: number }> = ({ me
                 >
                   <td className="py-1 pr-3 text-slate-500">{m.seq}</td>
                   <td className="pr-3 text-slate-400" title={clock(m.t)}>{fmtMs(m.t - started)}</td>
-                  <td className="pr-3">
-                    {m.dir === 'down' ? <ArrowRight className="w-3.5 h-3.5 text-sky-400" /> : <ArrowLeft className="w-3.5 h-3.5 text-amber-400" />}
+                  <td className={`pr-3 whitespace-nowrap ${m.dir === 'down' ? 'text-sky-300' : 'text-amber-300'}`}>
+                    {m.dir === 'down' ? toRelay : fromRelay}
                   </td>
                   <td className="pr-3 text-slate-400">{m.stream}</td>
                   <td className={`pr-3 font-semibold ${m.type.includes('ERROR') ? 'text-rose-300' : 'text-slate-100'}`}>{m.type}</td>
