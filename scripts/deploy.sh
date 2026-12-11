@@ -71,6 +71,7 @@ while read -r f; do
     router/*) has "$build" router || build="$build router" ;;
     sfu/*) has "$build" sfu || build="$build sfu" ;;
     mediamtx/*) has "$build" mediamtx || build="$build mediamtx" ;;
+    tap/*) has "$build" moq-tap || build="$build moq-tap" ;;
     nginx/entrypoint.sh) for n in nginx-web nginx-dash; do has "$restart" $n || restart="$restart $n"; done ;;
     nginx/web*) has "$restart" nginx-web || restart="$restart nginx-web" ;;
     nginx/dash*) has "$restart" nginx-dash || restart="$restart nginx-dash" ;;
