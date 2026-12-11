@@ -148,7 +148,7 @@ export interface ServerStatus {
   campaign?: CampaignBrief | null; // campaña en marcha (docs/campaigns.md)
   campaign_preview?: { campaign: string; run: string; started_ms: number } | null; // vista previa de una prueba (docs/campaigns.md)
   // comparison: DASH, MoQ y WebRTC; load: solo la rama de las pruebas de carga (docs/load-testing.md)
-  mode?: 'comparison' | 'load';
+  mode?: 'comparison' | 'load' | 'inspect';
 }
 
 // Rama de las pruebas de carga (GET /api/load; docs/load-testing.md)
@@ -604,4 +604,145 @@ export interface CampaignAssignment {
   ends_ms?: number | null;
   viewport?: { width: number; height: number }; // ventana de un trabajador independiente
   browser?: WorkerBrowser; // y cómo debe estar abierto su Chrome
+}
+
+// Inspector de MoQ (/inspect, docs/inspection.md): GET /api/inspect
+export interface InspectConfig {
+  relay_url: string;
+  namespace: string;
+  publisher_version: string; // release de moq-cli; vacía, la de la rama de carga o la más nueva
+  input_format: string; // fmp4-cmaf, fmp4, ts, ts-passthrough, h264, avc3, flv; vacío, el primero que admita
+  connect_version: string; // --connect-version; vacía, ofrece todas y elige el relay
+}
+
+export interface InspectCapabilities {
+  reported: string | null;
+  import_subcommands: string[];
+  formats: string[];
+  connect_versions: string[];
+  usable: boolean;
+  problems: string[];
+}
+
+export interface InspectState {
+  active: boolean; // modo inspección
+  config: InspectConfig;
+  publisher_version: string | null;
+  input_format: string | null;
+  publisher_download: { state: string; error: string | null };
+  capabilities: InspectCapabilities | null;
+  publisher_command: string | null;
+  running: boolean;
+  source_running: boolean;
+  stream_id: number;
+  started_ms: number | null;
+  restarts: number;
+  anomalies: number;
+  port: number;
+  tap: {
+    publisher_url: string | null;
+    public_host: string | null; // SERVER_HOST: con él, los reproductores externos pueden ir por el tap
+    public_port: number;
+    upstream: string | null;
+    error: string | null;
+  };
+  stream: { renditions: Rendition[]; audio: boolean; fps: number; gop_size: number; source: string };
+  log: string[];
+}
+
+// GET /api/inspect/versions
+export interface InspectRelease {
+  version: string;
+  published_at: string | null;
+  prerelease: boolean;
+  available: boolean;
+  state: string; // absent, downloading, ready, error
+  error: string | null;
+  capabilities: InspectCapabilities | null;
+}
+
+export interface InspectVersions {
+  releases: InspectRelease[];
+  error: string | null;
+  default_version: string | null;
+  default_format: string | null;
+  formats: string[];
+}
+
+// Lo capturado por el tap (GET /api/inspect/tap/...)
+export interface TapSession {
+  id: number;
+  path: string;
+  started_ms: number;
+  role: 'publisher' | 'subscriber' | null;
+  transport: 'webtransport' | 'quic';
+  offered: string | null;
+  protocol: string | null;
+  status: string | null;
+  origin: string | null;
+  user_agent: string | null;
+  upstream_url: string | null;
+  closed: { t: number; by: string; code: number; reason: string } | null;
+  bytes: { down: number; up: number };
+  messages: number;
+  tracks: number;
+  errors: string[];
+}
+
+export interface TapMessage {
+  seq: number;
+  t: number;
+  dir: 'down' | 'up'; // down: del cliente al relay; up: del relay al cliente
+  stream: number;
+  type: string;
+  type_id: number | null;
+  length: number | null;
+  fields: Record<string, unknown>;
+  hex: string;
+  track?: string | null;
+}
+
+export interface TapGroup {
+  group: number;
+  objects: number;
+  bytes: number;
+  first_object: number | null;
+  last_object: number | null;
+  first_t: number;
+  captured: boolean;
+}
+
+export interface TapTrack {
+  alias: number | string;
+  name: string | null;
+  namespace: string | null;
+  id_timescale: number | null;
+  objects: number;
+  groups: TapGroup[];
+  first_group: number | null;
+  capture_next: boolean;
+}
+
+export interface TapSessionDetail extends Omit<TapSession, 'tracks'> {
+  events: Array<Record<string, unknown> & { t: number; event: string }>;
+  tracks: TapTrack[];
+}
+
+export interface TapObject {
+  seq: number;
+  t: number;
+  dir: 'down' | 'up';
+  group: number;
+  subgroup: number | null;
+  object_id: number | null;
+  id_delta: number | null;
+  status: number | string | null;
+  size: number | null;
+  properties: unknown;
+  timestamp_s: number | null;
+  fetch: boolean;
+  datagram: boolean;
+  stream: number | null;
+  payload_hex?: string;
+  decoded?: Record<string, unknown> & { kind: string };
 }

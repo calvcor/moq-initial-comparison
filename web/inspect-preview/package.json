@@ -1,0 +1,17 @@
+{
+  "name": "inspect-preview",
+  "private": true,
+  "type": "module",
+  "description": "Reproductor embebido del inspector de MoQ con su propio @moq/watch (docs/inspection.md)",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "@moq/clock": "0.22.0",
+    "@moq/watch": "0.22.0"
+  },
+  "devDependencies": {
+    "vite": "8.3.3"
+  }
+}

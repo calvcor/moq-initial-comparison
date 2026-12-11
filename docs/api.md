@@ -5,7 +5,7 @@ The orchestrator (`server/app/main.py`, FastAPI) serves its API under `/api` thr
 General conventions:
 
 - While a campaign is running, the endpoints that change the stream or the network (`POST /api/config`, `/api/start`, `/api/stop`, `/api/network`, `/api/qoe/recordings`) return **409**: the campaign owns them (see [campaigns.md](campaigns.md#while-a-campaign-runs)). The text analyses and comparisons (`/api/compare`, `/api/campaigns/{id}/analysis`, `/api/campaigns-compare`) also return 409 then, so as not to load the orchestrator during a measurement.
-- In load mode (see [load-testing.md](load-testing.md)), the endpoints that would start the other branches (`POST /api/config`, `/api/start`, `/api/qoe/recordings`, starting, enqueuing or previewing a campaign, `POST /api/campaigns-queue/resume`) return **409**.
+- In load mode (see [load-testing.md](load-testing.md)) and in inspect mode (see [inspection.md](inspection.md)), the endpoints that would start the other branches (`POST /api/config`, `/api/start`, `/api/qoe/recordings`, starting, enqueuing or previewing a campaign, `POST /api/campaigns-queue/resume`) return **409**.
 - Endpoints that produce text accept `lang=en` for English (default `es`).
 - Times are server-clock milliseconds since the epoch unless stated otherwise.
 
@@ -21,6 +21,7 @@ General conventions:
 - [Campaign workers](#campaign-workers)
 - [LL-DASH origin](#ll-dash-origin)
 - [Load branch](#load-branch)
+- [MoQ inspector](#moq-inspector)
 
 ## Status and clocks
 
@@ -38,7 +39,7 @@ General conventions:
 | `config` | Current stream configuration (see [Stream control](#stream-control)) |
 | `master_start_time_ms` | When the master source started |
 | `processes` | Liveness of `master_source`, `dash_pipeline`, `moq_pipeline`, `rtc_pipeline`, `load_pipeline`, and `pipeline` (desired state) |
-| `mode` | `comparison` (LL-DASH, MoQ and WebRTC) or `load` (only the load branch; see [load-testing.md](load-testing.md)) |
+| `mode` | `comparison` (LL-DASH, MoQ and WebRTC), `load` (only the load branch; see [load-testing.md](load-testing.md)) or `inspect` (only the MoQ inspector branch; see [inspection.md](inspection.md)) |
 | `stream_ids` | Per branch, an id that changes whenever its packager restarts, so open dashboards reconnect |
 | `source`, `sources` | Download state of Big Buck Bunny (`source`) and of every source video (`sources`) |
 | `camera` | Last known camera probe |
@@ -227,3 +228,7 @@ The branch that publishes the stream to an external relay for load tests. Detail
 | `PUT /api/load/config` | Saves the relay URL and namespace; while publishing, restarts the branch with them |
 | `POST /api/load/start` | Enters load mode: stops the other packagers and publishes the current stream to the relay |
 | `POST /api/load/stop` | Leaves load mode and stops the whole stream, source included |
+
+## MoQ inspector
+
+The inspect mode, the moq-cli releases it can use and what the tap captures. Details in [inspection.md](inspection.md#api).

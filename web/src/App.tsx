@@ -373,7 +373,8 @@ export function App() {
   // En modo carga (página Campañas de carga) solo corre la rama de carga: DASH, MoQ y WebRTC están parados y sus
   // reproductores no se montan
   const loadMode = serverStatus?.mode === 'load';
-  const hidePlayers = campaignRunning || loadMode;
+  const inspectMode = serverStatus?.mode === 'inspect';
+  const hidePlayers = campaignRunning || loadMode || inspectMode;
 
   // Cada reproductor se remonta cuando cambia el identificador de su emisión en el servidor, sea quien sea
   // quien la haya reiniciado (esta pestaña, otra, la API o el supervisor).
@@ -417,6 +418,9 @@ export function App() {
             <a href="/load" className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-indigo-300 hover:border-indigo-500">
               {t('Campañas de carga', 'Load campaigns')}
             </a>
+            <a href="/inspect" className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-indigo-300 hover:border-indigo-500">
+              {t('Inspector de MoQ', 'MoQ inspector')}
+            </a>
             <div className="flex items-center space-x-2 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800">
               <Cpu className="w-4 h-4 text-slate-400" />
               <span className="text-slate-400">Pipeline:</span>
@@ -457,6 +461,16 @@ export function App() {
               'Stream in load mode: only the load-testing branch runs, publishing to an external relay. DASH, MoQ and WebRTC are stopped and their players are not mounted.',
             )}{' '}
             <a href="/load" className="underline hover:text-white">{t('Ir a Campañas de carga', 'Go to Load campaigns')}</a>
+          </div>
+        )}
+
+        {inspectMode && (
+          <div className="px-4 py-3 rounded-xl border border-fuchsia-500/40 bg-fuchsia-950/40 text-xs text-fuchsia-200">
+            {t(
+              'Emisión en modo inspección: solo corre la rama del inspector de MoQ, que publica a través del tap en un relay externo. DASH, MoQ y WebRTC están parados y sus reproductores no se montan.',
+              'Stream in inspect mode: only the MoQ inspector branch runs, publishing through the tap to an external relay. DASH, MoQ and WebRTC are stopped and their players are not mounted.',
+            )}{' '}
+            <a href="/inspect" className="underline hover:text-white">{t('Ir al inspector', 'Go to the inspector')}</a>
           </div>
         )}
 

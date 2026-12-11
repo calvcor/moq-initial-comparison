@@ -6,7 +6,7 @@ Cada texto va como t("español", "English"), resuelto con el idioma de la petici
 fijada con `language()` alrededor del cálculo). Las constantes de módulo con texto usan `Localized`: un dict cuyos
 valores (es, en) se resuelven al leerlos, así que `METRICS[key]["label"]` sigue funcionando igual en los dos idiomas.
 No se traducen los eventos de las campañas ni los motivos de invalidez (se guardan como texto al ocurrir), ni los
-mensajes de error de la API.
+mensajes de error de la API, salvo los del inspector de MoQ (INSPECT, abajo; sus rutas aceptan ?lang=en).
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -52,3 +52,31 @@ class Localized(dict):
 
     def items(self):
         return [(k, _resolve(v)) for k, v in super().items()]
+
+
+# Mensajes de la API del inspector de MoQ (inspector.py y /api/inspect* en main.py) que ve el usuario en su página
+INSPECT = Localized({
+    "campaign_active": ("Hay una campaña de medida en marcha, en pausa o en vista previa: termínala antes de pasar a modo inspección",
+                        "A measurement campaign is running, paused or in preview: finish it before switching to inspection mode"),
+    "load_active": ("La emisión está en modo carga: detén la fuente de carga antes de pasar a modo inspección",
+                    "The stream is in load mode: stop the load source before switching to inspection mode"),
+    "inspect_active": ("La emisión está en modo inspección (página Inspector): detén el inspector antes",
+                       "The stream is in inspection mode (Inspector page): stop the inspector first"),
+    "no_relay": ("Falta el relay al que reenvía el tap", "The relay the tap forwards to is missing"),
+    "no_version": ("No hay ninguna versión de moq-cli disponible: elige una de la lista",
+                   "No moq-cli version is available: pick one from the list"),
+    "not_downloaded": ("moq-cli {version} no está descargado: descárgalo antes ({state})",
+                       "moq-cli {version} is not downloaded: download it first ({state})"),
+    "unusable": ("moq-cli {version} no se puede usar como publicador: {problems}",
+                 "moq-cli {version} cannot be used as the publisher: {problems}"),
+    "no_format": ("moq-cli {version} no admite ningún formato de entrada por la entrada estándar",
+                  "moq-cli {version} accepts no input format on standard input"),
+    "format_unsupported": ("moq-cli {version} no admite el formato {format} (admite: {formats})",
+                           "moq-cli {version} does not support the {format} format (supported: {formats})"),
+    "connect_version_unsupported": ("moq-cli {version} no ofrece la versión de MoQ {connect_version} (ofrece: {versions})",
+                                    "moq-cli {version} does not offer MoQ version {connect_version} (offers: {versions})"),
+    "unknown_version": ("No hay ninguna release de moq-cli {version} para esta arquitectura",
+                        "There is no moq-cli {version} release for this architecture"),
+    "bad_version": ("La versión debe tener la forma x.y.z", "The version must look like x.y.z"),
+    "tap_unreachable": ("El tap no responde: {error}", "The tap does not respond: {error}"),
+})

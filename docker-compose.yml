@@ -173,6 +173,22 @@ services:
       - ./certs:/certs
     restart: unless-stopped
 
+  # Tap del inspector de MoQ (página /inspect, docs/inspection.md): proxy WebTransport transparente entre el publicador o
+  # un reproductor y el relay externo, que decodifica lo que reenvía. No pasa por el router: no se mide nada. Su API
+  # interna (8090) la consulta el orquestador. Con SERVER_HOST usa su certificado; sin él, uno autofirmado que los
+  # clientes fijan por su huella (4434/tcp).
+  moq-tap:
+    build: ./tap
+    container_name: testbed-moq-tap
+    environment:
+      - SERVER_HOST=${SERVER_HOST:-}
+    ports:
+      - "4434:4434/udp"  # sesiones WebTransport de los clientes inspeccionados
+      - "4434:4434/tcp"  # huella del certificado autofirmado (sin SERVER_HOST)
+    volumes:
+      - ./certs:/certs:ro
+    restart: unless-stopped
+
   # 3. Orquestador FastAPI + FFmpeg (Codificación de BBB y publicación dual)
   orchestrator:
     build:

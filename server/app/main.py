@@ -14,9 +14,9 @@ import requests
 from pydantic import BaseModel, Field, model_validator
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, Response
 
-from . import load, moqauth, qoe, source, trace, versions
+from . import i18n, inspector, load, moqauth, qoe, source, trace, versions
 from .campaign import WORKER_NAME, campaigns
 from . import compare as campaign_compare
 from . import analysis as campaign_analysis
@@ -49,8 +49,9 @@ DASH_PUBLISH_URL = "http://127.0.0.1:8000/media/dash/manifest.mpd"
 ROUTER_URL = os.getenv("ROUTER_URL", "http://router:9000")
 # Marca de "detenido a mano", junto al vídeo para que sobreviva a reinicios del contenedor
 STOPPED_MARKER = os.path.join(os.path.dirname(VIDEO_FILE), ".stopped")
-# load_pipeline: la rama de las pruebas de carga (load.py). Solo corre en modo carga, y entonces las otras tres no
-PACKAGERS = ("dash_pipeline", "moq_pipeline", "rtc_pipeline", "load_pipeline")
+# load_pipeline: la rama de las pruebas de carga (load.py). Solo corre en modo carga, y entonces las otras tres no.
+# inspect_pipeline: la del inspector de MoQ (inspector.py), igual en modo inspección
+PACKAGERS = ("dash_pipeline", "moq_pipeline", "rtc_pipeline", "load_pipeline", "inspect_pipeline")
 # Con MediaMTX, la compuerta envía el MPEG-TS por UDP directamente a MediaMTX, sin FFmpeg intermedio.
 # MediaMTX fija las pistas de un path UDP la primera vez que lo lee y no las vuelve a leer: con y sin audio
 # van a paths distintos, cada uno en su puerto (ver docker-compose.yml).
@@ -107,6 +108,7 @@ processes = {
     "moq_pipeline": None,
     "rtc_pipeline": None,
     "load_pipeline": None,
+    "inspect_pipeline": None,
 }
 master_start_time: float = time.time()
 
@@ -116,10 +118,10 @@ lifecycle = threading.RLock()
 desired_running = False
 # Identificador de cada emisión. Cambia cada vez que arranca su empaquetador, lo provoque quien lo provoque:
 # así cualquier dashboard abierto sabe que debe reconectar ese reproductor.
-stream_ids = {"dash": 0, "moq": 0, "rtc": 0, "load": 0}
-started_at = {"dash": 0.0, "moq": 0.0, "rtc": 0.0, "load": 0.0}
+stream_ids = {"dash": 0, "moq": 0, "rtc": 0, "load": 0, "inspect": 0}
+started_at = {"dash": 0.0, "moq": 0.0, "rtc": 0.0, "load": 0.0, "inspect": 0.0}
 # Reinicios automáticos hechos por el supervisor (procesos caídos o colgados)
-restarts = {"master": 0, "dash": 0, "moq": 0, "rtc": 0, "load": 0}
+restarts = {"master": 0, "dash": 0, "moq": 0, "rtc": 0, "load": 0, "inspect": 0}
 # Ambos empaquetadores leen la fuente a través de tsgate.py, que abre el paso justo en un IDR.
 # Así el sondeo inicial de FFmpeg (5 s por defecto) puede acortarse a 1 s.
 PROBE_S = 1.0
@@ -326,9 +328,16 @@ def campaign_guard():
         raise HTTPException(status_code=409, detail=f"Hay una campaña en marcha ({running['name']}): ponla en pausa antes")
 
 def load_guard():
-    """En modo carga (docs/load-testing.md) solo corre la rama de carga: lo que arrancaría las otras ramas se rechaza."""
+    """En modo carga (docs/load-testing.md) solo corre la rama de carga, y en modo inspección solo la del inspector: lo
+    que arrancaría las otras ramas se rechaza."""
     if load.state.active:
         raise HTTPException(status_code=409, detail="La emisión está en modo carga (página Campañas de carga): detén la fuente de carga antes")
+    inspect_guard()
+
+def inspect_guard():
+    """En modo inspección (inspector.py) solo corre la rama del inspector."""
+    if inspector.state.active:
+        raise HTTPException(status_code=409, detail=i18n.INSPECT["inspect_active"])
 
 def router_clients(clients: dict) -> None:
     """Perfiles propios por cliente en el router ({IP: perfil}; {} los quita): pruebas en paralelo de una campaña."""
@@ -392,7 +401,7 @@ def timecode_filter(layout: dict, stream: int) -> str:
 
 # Anomalías de ingesta en los logs de FFmpeg (pérdida UDP interna, paquetes corruptos): invalidan la comparación
 ANOMALY_RE = re.compile(rb"buffer overrun|corrupt|continuity check|non[- ]monoton", re.I)
-log_state = {name: {"offset": 0, "count": 0, "lock": threading.Lock()} for name in ("master", "dash", "moq", "rtc", "load")}
+log_state = {name: {"offset": 0, "count": 0, "lock": threading.Lock()} for name in ("master", "dash", "moq", "rtc", "load", "inspect")}
 # La búsqueda retiene el GIL: por trozos, para no parar el origen DASH ni la API con un log grande por leer
 ANOMALY_CHUNK = 256 * 1024
 
@@ -703,6 +712,9 @@ def get_router():
         raise HTTPException(status_code=503, detail="El router de red no responde")
     return state
 
+def current_mode() -> str:
+    return "load" if load.state.active else "inspect" if inspector.state.active else "comparison"
+
 @app.get("/api/status")
 def get_status():
     return {
@@ -715,10 +727,12 @@ def get_status():
             "moq_pipeline": alive("moq_pipeline"),
             "rtc_pipeline": alive("rtc_pipeline"),
             "load_pipeline": alive("load_pipeline"),
+            "inspect_pipeline": alive("inspect_pipeline"),
             "pipeline": desired_running,
         },
-        # Modo de la emisión: "comparison" (DASH, MoQ y WebRTC) o "load" (solo la rama de carga; docs/load-testing.md)
-        "mode": "load" if load.state.active else "comparison",
+        # Modo de la emisión: "comparison" (DASH, MoQ y WebRTC), "load" (solo la rama de carga; docs/load-testing.md) o
+        # "inspect" (solo la rama del inspector de MoQ; inspector.py)
+        "mode": current_mode(),
         "stream_ids": stream_ids,
         # Estado de Big Buck Bunny (el que hace falta para arrancar) y de cada vídeo
         "source": source.state,
@@ -978,7 +992,8 @@ def trace_frames(query: TraceQuery):
 def start_all(restart_master: bool):
     """Arranca los empaquetadores del modo actual y, si hace falta, la fuente.
 
-    Modo comparación: DASH, MoQ y WebRTC. Modo carga (load.py): solo la rama de carga.
+    Modo comparación: DASH, MoQ y WebRTC. Modo carga (load.py): solo la rama de carga. Modo inspección
+    (inspector.py): solo la rama del inspector.
     """
     # Detener los empaquetadores antes de tocar la fuente, para que no mezclen emisiones
     for name in PACKAGERS:
@@ -992,6 +1007,9 @@ def start_all(restart_master: bool):
         # El origen DASH, vacío: en modo carga nadie publica en él
         origin.reset(current_config.seg_duration, 0)
         start_load()
+    elif inspector.state.active:
+        origin.reset(current_config.seg_duration, 0)
+        start_inspect()
     else:
         start_dash()
         start_moq()
@@ -1046,6 +1064,7 @@ def post_load_start(config: Optional[load.LoadConfig] = None):
     running = campaigns.running()
     if running or campaigns.preview_view():
         raise HTTPException(status_code=409, detail="Hay una campaña de medida en marcha, en pausa o en vista previa: termínala antes de pasar a modo carga")
+    inspect_guard()
     if not load.cmaf_supported():
         raise HTTPException(status_code=409, detail="La imagen no tiene el moq-cli de la rama de carga (moq-load) con «import fmp4 --cmaf»: reconstruye el orquestador (MOQ_LOAD_CLI_VERSION; docs/load-testing.md)")
     config = config or load.state.config
@@ -1079,6 +1098,223 @@ def post_load_stop():
         stop_pipeline()
     logger.info("Modo carga terminado: emisión detenida")
     return load_view()
+
+INSPECT_LOG = "/tmp/ffmpeg_inspect.log"
+INSPECT_LOG_MAX = 4 * 1024 * 1024
+# Si el último intento de arrancar la rama del inspector no lanzó nada (sin relay o sin publicador listo), el
+# supervisor espera más antes de reintentar, para no llenar el log con el mismo aviso
+INSPECT_IDLE_RETRY_S = 30
+inspect_idle = False
+
+def inspect_backoff() -> float:
+    return INSPECT_IDLE_RETRY_S if inspect_idle else 0
+
+def inspect_chain(config: inspector.InspectConfig) -> tuple[str, str, dict]:
+    """(versión, formato, capacidades) con que correría la rama; HTTPException si la cadena no se puede montar.
+
+    Los textos salen en el idioma de la petición en curso (i18n.language)."""
+    msg = i18n.INSPECT
+    if not config.relay_url:
+        raise HTTPException(status_code=422, detail=msg["no_relay"])
+    version, fmt = inspector.resolved(config, versions.installed.get("moq_load_cli"))
+    if not version:
+        raise HTTPException(status_code=409, detail=msg["no_version"])
+    download = inspector.download_state(version)
+    if download["state"] != "ready":
+        raise HTTPException(status_code=409, detail=msg["not_downloaded"].format(version=version, state=download["state"]))
+    caps = inspector.capabilities(version)
+    if not caps.get("usable"):
+        raise HTTPException(status_code=409, detail=msg["unusable"].format(version=version, problems="; ".join(caps.get("problems") or [])))
+    if not fmt:
+        raise HTTPException(status_code=409, detail=msg["no_format"].format(version=version))
+    if fmt not in caps["formats"]:
+        raise HTTPException(status_code=409, detail=msg["format_unsupported"].format(version=version, format=fmt, formats=", ".join(caps["formats"])))
+    offered = caps.get("connect_versions") or []
+    if config.connect_version and (not caps.get("version_option") or (offered and config.connect_version not in offered)):
+        raise HTTPException(status_code=409, detail=msg["connect_version_unsupported"].format(
+            version=version, connect_version=config.connect_version, versions=", ".join(offered) or "--"))
+    return version, fmt, caps
+
+def start_inspect(relaunch: bool = False):
+    """Rama del inspector de MoQ: lee UDP 5006 y publica con el moq-cli elegido en el tap, que reenvía al relay
+    (inspector.py). Con relaunch, como en start_load: el log se conserva y se marca el relanzamiento."""
+    global inspect_idle
+    previous = processes.get("inspect_pipeline")
+    exit_code = previous.poll() if previous else None
+    kill_proc(previous)
+    processes["inspect_pipeline"] = None
+    trace.frame_log.reset("load")  # la compuerta del inspector usa el nombre de rama de la de carga
+    started_at["inspect"] = time.time()
+    config = inspector.state.config
+    try:
+        version, fmt, _ = inspect_chain(config)
+    except HTTPException as e:
+        if not inspect_idle:
+            logger.warning(f"Modo inspección: la rama no arranca: {e.detail}")
+        inspect_idle = True
+        return
+    inspect_idle = False
+    # El tap puede haberse reiniciado y olvidado el relay: se le repite en cada arranque
+    inspector.tap_upstream(config.relay_url)
+    cmd = inspector.command(TSGATE, config, version, fmt, current_config.stream_audio, PROBE_S)
+    versions.installed["moq_inspect_cli"] = version
+    logger.info(f"Iniciando la rama del inspector: moq-cli {version} ({fmt}) -> tap -> {config.relay_url} (namespace {config.namespace})...")
+    append = relaunch and os.path.exists(INSPECT_LOG) and os.path.getsize(INSPECT_LOG) < INSPECT_LOG_MAX
+    with open(INSPECT_LOG, "a" if append else "w") as f:
+        if append:
+            f.write(f"\n===== {time.strftime('%H:%M:%S')} relanzada por el supervisor "
+                    f"(la anterior terminó con código {exit_code}) =====\n")
+        f.write(f"$ {cmd}\n")
+    launch("inspect_pipeline", cmd, INSPECT_LOG, load.cli_env(), append=True)
+    started_at["inspect"] = time.time()
+    stream_ids["inspect"] = int(started_at["inspect"] * 1000)
+
+def inspect_view() -> dict:
+    """Estado de la rama del inspector para su página."""
+    config = inspector.state.config
+    version, fmt = inspector.resolved(config, versions.installed.get("moq_load_cli"))
+    caps = inspector.capabilities(version) if version else {}
+    publisher = None
+    if config.relay_url and version and fmt and caps.get("usable") and fmt in caps.get("formats", []):
+        publisher = inspector.publisher_command(config, version, fmt, caps)
+    return {
+        "active": inspector.state.active,
+        "config": config.model_dump(),
+        # Lo que de verdad se usa: la versión y el formato de la configuración o, vacíos, los de por defecto
+        "publisher_version": version,
+        "input_format": fmt,
+        "publisher_download": inspector.download_state(version) if version else None,
+        "capabilities": caps or None,
+        "publisher_command": publisher,
+        "resume_comparison": inspector.state.resume_comparison,
+        "running": alive("inspect_pipeline"),
+        "source_running": alive("master_source"),
+        "stream_id": stream_ids["inspect"],
+        "started_ms": int(started_at["inspect"] * 1000) if started_at["inspect"] and alive("inspect_pipeline") else None,
+        "restarts": restarts["inspect"],
+        "anomalies": count_anomalies("inspect"),
+        "port": load.LOAD_PORT,
+        # El tap: a dónde se conecta el publicador (red interna), su API, el último PUT /upstream y su puerto público
+        # (los reproductores externos se conectan a SERVER_HOST:puerto; sin SERVER_HOST, al host de la página)
+        "tap": {
+            "publisher_url": inspector.tap_url(config.relay_url) if config.relay_url else None,
+            "api": inspector.TAP_API_URL,
+            "public_host": SERVER_HOST or None,
+            "public_port": inspector.TAP_PORT,
+            **inspector.tap_state,
+        },
+        "stream": {"renditions": [r.model_dump() for r in current_config.renditions], "audio": current_config.stream_audio,
+                   "fps": current_config.fps, "gop_size": current_config.gop_size, "source": current_config.source},
+        "log": load.log_tail(INSPECT_LOG),
+    }
+
+@app.get("/api/inspect")
+def get_inspect(lang: str = "es"):
+    with i18n.language(lang):
+        return inspect_view()
+
+@app.put("/api/inspect/config")
+def put_inspect_config(config: inspector.InspectConfig, lang: str = "es"):
+    """Cadena del inspector. Se pasa al tap el relay nuevo y, con la rama en marcha, se relanza con ella."""
+    with i18n.language(lang), lifecycle:
+        running = inspector.state.active and desired_running
+        if running:
+            inspect_chain(config)  # que no se guarde una cadena que no puede correr y pare la que corre
+        inspector.state.config = config
+        inspector.state.save()
+        if config.relay_url:
+            inspector.tap_upstream(config.relay_url)
+        if running:
+            start_inspect()
+        return inspect_view()
+
+@app.post("/api/inspect/start")
+def post_inspect_start(config: Optional[inspector.InspectConfig] = None, lang: str = "es"):
+    """Pasa a modo inspección: para las otras ramas y publica la emisión con el moq-cli elegido, a través del tap.
+
+    La fuente maestra no se toca si ya emite; si estaba parada, arranca con la configuración guardada. Se recuerda si la
+    comparación estaba en marcha para volver a ella al salir (POST /api/inspect/stop)."""
+    with i18n.language(lang):
+        if campaigns.running() or campaigns.preview_view():
+            raise HTTPException(status_code=409, detail=i18n.INSPECT["campaign_active"])
+        if load.state.active:
+            raise HTTPException(status_code=409, detail=i18n.INSPECT["load_active"])
+        config = config or inspector.state.config
+        version, fmt, _ = inspect_chain(config)
+        # Se guarda lo que se va a usar, no lo de por defecto: la cadena no cambia sola si sale otra release
+        config = config.model_copy(update={"publisher_version": version, "input_format": fmt})
+        with lifecycle:
+            was_active = inspector.state.active
+            if not was_active:
+                inspector.state.resume_comparison = desired_running
+            inspector.state.config = config
+            inspector.state.active = True
+            try:
+                start_pipeline()
+            except Exception:
+                inspector.state.active = was_active
+                raise
+            finally:
+                inspector.state.save()
+        logger.info(f"Modo inspección: moq-cli {version} ({fmt}) publicando a través del tap en {config.relay_url}")
+        return inspect_view()
+
+@app.post("/api/inspect/stop")
+def post_inspect_stop(lang: str = "es"):
+    """Sale del modo inspección. Si la comparación estaba en marcha al entrar, vuelve a ella; si no, para la emisión
+    entera, fuente incluida. Fuera del modo inspección no hace nada."""
+    with i18n.language(lang), lifecycle:
+        if not inspector.state.active:
+            return inspect_view()
+        resume = inspector.state.resume_comparison
+        inspector.state.active = False
+        inspector.state.resume_comparison = False
+        inspector.state.save()
+        kill_proc(processes.get("inspect_pipeline"))
+        processes["inspect_pipeline"] = None
+        if resume:
+            start_pipeline()
+            logger.info("Modo inspección terminado: vuelve la emisión de comparación")
+        else:
+            stop_pipeline()
+            logger.info("Modo inspección terminado: emisión detenida")
+        return inspect_view()
+
+@app.get("/api/inspect/versions")
+def get_inspect_versions(refresh: bool = False, lang: str = "es"):
+    """Releases de moq-cli publicadas y descargadas, con su estado de descarga y los formatos que admite cada una."""
+    with i18n.language(lang):
+        if refresh:
+            inspector.releases(force=True)
+        return inspector.versions_view(versions.installed.get("moq_load_cli"))
+
+@app.post("/api/inspect/versions/{ver}/download")
+def post_inspect_download(ver: str, lang: str = "es"):
+    """Descarga esa release en segundo plano; su estado se sigue en GET /api/inspect/versions."""
+    with i18n.language(lang):
+        ver = ver.strip().lstrip("v")
+        if not inspector.VERSION_RE.match(ver):
+            raise HTTPException(status_code=422, detail=i18n.INSPECT["bad_version"])
+        listed = {r["version"]: r for r in inspector.releases()["list"]}
+        if ver not in listed and ver not in inspector.downloaded():
+            # Puede ser una release nueva que la caché aún no conoce
+            listed = {r["version"]: r for r in inspector.releases(force=True)["list"]}
+        if not (listed.get(ver, {}).get("available") or ver in inspector.downloaded()):
+            raise HTTPException(status_code=404, detail=i18n.INSPECT["unknown_version"].format(version=ver))
+        return {"version": ver, **inspector.start_download(ver)}
+
+@app.api_route("/api/inspect/tap/{path:path}", methods=["GET", "POST", "DELETE"])
+def inspect_tap(path: str, request: Request, lang: str = "es"):
+    """Reenvía la consulta a la API interna del tap, que no sale de la red interna: sesiones, mensajes, pistas y objetos
+    (GET), capturar el siguiente grupo de una pista (POST .../capture) y olvidar las sesiones cerradas (DELETE)."""
+    with i18n.language(lang):
+        params = [(k, v) for k, v in request.query_params.multi_items() if k != "lang"]
+        try:
+            resp = inspector.tap_forward(path, params, request.method)
+        except Exception as e:
+            raise HTTPException(status_code=502, detail=i18n.INSPECT["tap_unreachable"].format(error=e))
+        return Response(content=resp.content, status_code=resp.status_code,
+                        media_type=resp.headers.get("content-type", "application/json"))
 
 @app.get("/api/camera")
 def get_camera():
@@ -1636,6 +1872,16 @@ def supervise():
                         logger.warning("Supervisor: rama de carga caída; se relanza")
                         restarts["load"] += 1
                         start_load(relaunch=True)
+                    continue
+                if inspector.state.active:
+                    # Modo inspección: solo la rama del inspector. Sin relay o sin publicador listo, start_inspect no
+                    # arranca nada y se reintenta con calma
+                    if not alive("inspect_pipeline") and now - started_at["inspect"] > max(BACKOFF_S, inspect_backoff()):
+                        if processes.get("inspect_pipeline") is not None:
+                            logger.warning("Supervisor: rama del inspector caída; se relanza")
+                            restarts["inspect"] += 1
+                        start_inspect(relaunch=True)
+                    inspector.tap_sync(inspector.state.config.relay_url)
                     continue
                 # DASH colgado: el proceso vive pero lleva varios segmentos sin publicar nada en el origen
                 dash_silence = max(10.0, 3 * current_config.seg_duration)

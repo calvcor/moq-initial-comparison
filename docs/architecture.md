@@ -96,7 +96,8 @@ Published ports and what crosses the router are in [deployment.md](deployment.md
 | :--- | :--- | :--- |
 | 5001-5004/udp | orchestrator (loopback) | Master source outputs: DASH, MoQ, WebRTC, QoE recorder |
 | 5005/udp | orchestrator (loopback) | Camera reference for VMAF (camera source only) |
-| 5006/udp | orchestrator (loopback) | Master source output for the load-testing branch, listened to only in load mode ([load-testing.md](load-testing.md)) |
+| 5006/udp | orchestrator (loopback) | Master source output for the load-testing branch and the MoQ inspector, listened to only in load or inspect mode ([load-testing.md](load-testing.md), [inspection.md](inspection.md)) |
+| 8090/tcp | `moq-tap` | Internal API of the MoQ inspector's tap, queried by the orchestrator ([inspection.md](inspection.md)) |
 | 5010/udp | orchestrator (loopback) | Frame timestamps from the TS gates to `trace.py` |
 | 5020+/udp | orchestrator (loopback) | RTP and RTCP of each rendition, FFmpeg → `rtprelay.py` (mediasoup) |
 | 8000/tcp | orchestrator | API and LL-DASH origin (FFmpeg publishes to `127.0.0.1:8000/media/dash/`) |
@@ -387,6 +388,7 @@ moq-initial-comparison/
     ├── Dockerfile                # Vite build + nginx with COOP/COEP; optional @moq/watch from git
     ├── patches/                  # Patches applied to @moq/watch built from git
     ├── load-preview/             # Load-page preview at /load-preview/: its own published @moq/watch (load-testing.md)
+    ├── inspect-preview/          # MoQ inspector's embedded player at /inspect-preview/, its own @moq/watch (inspection.md)
     └── src/
         ├── App.tsx               # Global state, sample log, CSV export
         ├── main.tsx              # Dashboard or, at /campaign, the campaigns page

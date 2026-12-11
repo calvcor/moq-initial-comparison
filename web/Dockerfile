@@ -128,6 +128,9 @@ RUN npm run build
 # de los relays externos, fijado en su package-lock.json e independiente de MOQ_WATCH_*. Va dentro de dist/, en
 # /load-preview/, después de la web principal (que vacía dist/ al construirse).
 RUN cd load-preview && npm ci && npm run build
+# Reproductor embebido del inspector (inspect-preview/), igual pero aparte: su @moq/watch se fija en su propio
+# package-lock.json, en /inspect-preview/.
+RUN cd inspect-preview && npm ci && npm run build
 
 FROM nginx:alpine
 

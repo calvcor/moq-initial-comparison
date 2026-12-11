@@ -1,0 +1,34 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <title>Inspector preview</title>
+    <!-- El mismo diseño que /load-preview/: vídeo a la izquierda, controles y datos a la derecha -->
+    <style>
+      html, body { margin: 0; overflow: hidden; background: transparent; color: #e2e8f0; font: 12px ui-sans-serif, system-ui, sans-serif; }
+      #grid { display: grid; gap: 16px; grid-template-columns: 1fr; }
+      @media (min-width: 640px) { #grid { grid-template-columns: 2fr 1fr; } }
+      canvas { width: 100%; aspect-ratio: 16 / 9; display: block; background: #000; border-radius: 8px; }
+      #side > * + * { margin-top: 12px; }
+      label { display: block; }
+      label span { display: block; color: #94a3b8; margin-bottom: 4px; }
+      select { width: 100%; box-sizing: border-box; border-radius: 8px; background: #020617; border: 1px solid #334155; padding: 6px 8px; color: #e2e8f0; font: inherit; }
+      dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+      dt { color: #64748b; }
+      dd { margin: 0; color: #e2e8f0; }
+      p { margin: 0; font-size: 11px; color: #64748b; }
+    </style>
+  </head>
+  <body>
+    <div id="grid">
+      <div id="video"></div>
+      <div id="side">
+        <label><span data-t="delay"></span><select id="delay"></select></label>
+        <label><span data-t="rendition"></span><select id="rendition"></select></label>
+        <dl id="stats"></dl>
+        <p id="note"></p>
+      </div>
+    </div>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

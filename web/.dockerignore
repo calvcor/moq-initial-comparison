@@ -2,4 +2,5 @@
 node_modules
 dist
 load-preview/node_modules
+inspect-preview/node_modules
 moq-pkgs

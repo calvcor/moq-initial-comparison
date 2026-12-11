@@ -43,6 +43,17 @@ def sfu_version() -> str | None:
         return None
 
 
+# API interna del tap del inspector de MoQ (inspector.py), que anuncia su versión en /health
+TAP_API_URL = os.getenv("TAP_API_URL", "http://moq-tap:8090").rstrip("/")
+
+
+def tap_version() -> str | None:
+    try:
+        return requests.get(f"{TAP_API_URL}/health", timeout=1.5).json().get("version") or None
+    except Exception:
+        return None
+
+
 # Lo instalado en el servidor. moq-cli y FFmpeg corren en este contenedor; moq-relay y MediaMTX anotan su versión
 # real en /run/versions al arrancar, y mediasoup la expone en /health: así no depende de variables del .env.
 installed = {
@@ -53,16 +64,21 @@ installed = {
     # moq-cli de la rama de carga (moq-load), aparte del de la comparación; no entra en el panel ni en el CSV de esta
     "moq_load_cli": read_version_file("/usr/local/share/moq-load-cli-build")
     or run_version(["moq-load", "--version"], r"moq (\S+)"),
+    # moq-cli del inspector de MoQ: la release elegida en su página (la anota inspector al arrancar la rama), y el tap
+    # por el que pasa. Como moq_load_cli, no entran en el panel ni en el CSV de la comparación
+    "moq_inspect_cli": None,
+    "moq_tap": None,
     "mediamtx": read_version_file("/run/versions/mediamtx"),
     "mediasoup": sfu_version(),
     "ffmpeg": run_version(["ffmpeg", "-version"], r"ffmpeg version (\d+(?:\.\d+)+)"),
 }
 _sfu_checked_at = time.time() if installed["mediasoup"] else 0.0
+_tap_checked_at = 0.0
 
 
 def refresh_installed():
     """Relee las versiones de contenedores vecinos (pueden arrancar después o reconstruirse con --no-deps)."""
-    global _sfu_checked_at
+    global _sfu_checked_at, _tap_checked_at
     if (v := read_version_file("/run/versions/moq_relay")):
         installed["moq_relay"] = v
     if (v := read_version_file("/run/versions/mediamtx")):
@@ -72,6 +88,10 @@ def refresh_installed():
         if (v := sfu_version()):
             installed["mediasoup"] = v
             _sfu_checked_at = now
+    # El tap solo existe si se ha levantado su servicio: sin él se pregunta como mucho cada 30 s
+    if now - _tap_checked_at > 30:
+        installed["moq_tap"] = tap_version() or installed["moq_tap"]
+        _tap_checked_at = now
 
 latest: dict = {"versions": {}, "checked_at": None, "errors": []}
 

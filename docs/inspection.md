@@ -1,0 +1,77 @@
+# MoQ inspector
+
+The MoQ inspector (`/inspect`) shows the MoQ protocol as it actually flows between a publisher, an external relay and any number of players: which version is negotiated on each leg, every control message with its fields, and, zooming in, each track's groups, objects and their content (CMAF boxes or the catalog). It is meant for understanding why implementations do or do not interoperate. **It measures nothing**: it has no latency, QoE or throughput figures, and its numbers must not be mixed with those of the comparison or the load tests.
+
+## How it works
+
+```
+master source ─UDP 5006─► TS gate ─► [FFmpeg] ─► moq-cli <version> ──► TAP ──► external relay
+                                                                        ▲
+                               player (embedded or external) ───────────┘
+```
+
+- **Inspect mode** is a third stream mode, exclusive like load mode ([load-testing.md](load-testing.md)): while it is active only the inspector branch runs; DASH, MoQ, WebRTC and the load branch are stopped. It reuses the master source's UDP 5006 output.
+- **Publisher**: a published moq-cli release chosen on the page. The orchestrator downloads it on demand from the moq-dev GitHub releases into `/data/inspect/moq-cli/<version>/`, reads from its `--help` which input formats (`import` subcommands and options) and MoQ versions it supports, and offers only those. Depending on the input format, an FFmpeg stage sits between the gate and moq-cli: `fmp4-cmaf` and `fmp4` remux to fragmented MP4 as the load branch does; `ts` and `ts-passthrough` pass the gate's MPEG-TS as is; `h264`/`avc3` extract H.264 Annex-B from the first video track (the highest rendition, no audio); `flv` remuxes that track to FLV. The publisher can offer all the MoQ versions it knows (the relay picks) or only one.
+- **Tap** (`moq-tap` service, `tap/`): a transparent proxy written with aioquic. Every session a client opens with it is replicated towards the configured relay, and the bytes of every stream and datagram are copied unchanged in both directions while a decoder reads them on the side. Forwarding never depends on the decoder: if it fails, the error is noted and the bytes still pass.
+  - **WebTransport** (`https://`): the tap opens a WebTransport session with the relay with the same path and the same `wt-available-protocols`, and returns to the client the relay's status and selected `wt-protocol`. The relay picks the version, exactly as without the tap.
+  - **Raw QUIC** (`moqt://`): the MoQ version is the ALPN, and the tap has to complete the client's handshake before it can talk to the relay, so the tap picks: the client's first offered version. It then connects to the relay offering only that one. If the relay does not support it, the session fails even if the client offered others the relay supports.
+  - The transport towards the relay is always the client's; only the host and port come from the configured relay URL.
+- **Players**: the embedded one is a separate page, `/inspect-preview/` (`web/inspect-preview/`), with its own pinned `@moq/watch`, independent of the comparison's and of `/load-preview/`; the versions it offers are set on the page. External players (moq.watch, player.moqtail.dev or any other) are pointed at the **tap's address instead of the relay's**; their session then goes through the tap and shows up on the page. A player connected straight to the relay is not seen.
+
+## The page
+
+- **Chain**: relay URL, namespace, moq-cli version (with its download state), input format and offered MoQ versions; Save, Start and Stop. A namespace ending in `.hang` makes moq-cli publish hang's catalog (`catalog.json`); ending in `.msf`, MSF's (`catalog`).
+- **Legs**: the source, the publisher session and each player session, each with its transport, offered and selected versions and the implementations both ends announce in SETUP (`MOQT_IMPLEMENTATION`).
+- **Players**: the embedded player and the addresses to give an external one.
+- **Sessions seen by the tap**, and for the selected one:
+  - connection: offered and selected versions, relay URL, page origin, the CONNECT and response headers, and errors;
+  - control messages, in order, with direction (→ client to relay, ← relay to client), the stream they travel on (in draft 18 each request has its own bidirectional stream and its reply comes back on it), the track they refer to and a summary; a click shows every field and the bytes in hex;
+  - tracks → groups → objects: Group ID, subgroup, Object ID and the delta that travels on the wire, size, the object's time when the track declares `ID_TIMESCALE`, whether it came in a subgroup, a FETCH or a datagram, and its properties; for decoded objects, the CMAF box tree (moof, mfhd, tfhd, tfdt, trun with its samples and keyframe flag, mdat) or the catalog JSON (inflated when the track declares compression, with patches applied).
+- **Publisher: command and log**, and what the chosen moq-cli supports.
+
+## What is kept
+
+All in memory in the tap, nothing on disk, and lost when it restarts:
+
+- every control message (up to 5000 per session);
+- the headers of up to 5000 objects per track and session;
+- object content only for the first group of each track in each session, plus any group requested with **Capture next group**;
+- up to 50 sessions; the oldest closed ones are forgotten first, and **Forget closed ones** clears them.
+
+The decoder covers MoQ Transport draft 18 (control messages, setup options, parameters, track and object properties, subgroup, FETCH and datagram objects). Anything else, including other drafts and moq-lite, is shown as type, length and hex; nothing is guessed. Its details are in `tap/DECODER.md`.
+
+## Addresses and certificates
+
+The tap listens on **4434/udp** (sessions) and **4434/tcp** (certificate fingerprint).
+
+- **Server mode** (`SERVER_HOST`): the tap uses the server's certificate. The embedded player connects to `https://<SERVER_HOST>:4434`, and external players can too: for example `https://moq.watch/<namespace>?relay=https://<SERVER_HOST>:4434`, or `moqt://<SERVER_HOST>:4434` as the Relay URL of player.moqtail.dev. The relay URL's path is appended to the tap's address.
+- **Local mode**: the tap generates a self-signed ECDSA certificate valid for 13 days at every start and serves its SHA-256 at `http://<host>:4434/certificate.sha256`. The embedded player uses an `http://` address, fetches the fingerprint and pins it, as with the local relay. External players cannot pin it and need server mode.
+- The publisher connects to the tap inside the Compose network, with TLS verification disabled for that hop only.
+
+## Limitations
+
+- The tap adds a hop: one more QUIC connection, with its own congestion control and handshake, between each client and the relay. Timings seen through it are not those of a direct connection.
+- The relay sees the server's address, not the player's, and every session as coming from the same host.
+- With raw QUIC the tap, not the relay, picks the version (see above).
+- A browser on a page served from a public origin that connects to a tap on a private address asks for local network access, as with any private relay.
+- External players that add their own path to the relay URL send it to the tap, which forwards it unchanged; relays that only accept the root then reject the session, as they would without the tap.
+- Only draft 18 is decoded in full.
+
+## API
+
+| Method and path | Description |
+| :--- | :--- |
+| `GET /api/inspect` | Inspect-mode state: chain, chosen moq-cli and its capabilities, publisher command, tap state and the last log lines |
+| `PUT /api/inspect/config` | Saves the chain; passes the relay to the tap and, while publishing, restarts the branch |
+| `POST /api/inspect/start` | Enters inspect mode (optionally with a chain in the body) and publishes through the tap |
+| `POST /api/inspect/stop` | Leaves inspect mode; resumes the comparison if it was running when inspect mode started, otherwise stops the whole stream |
+| `GET /api/inspect/versions` | Published moq-cli releases, their download state and what each downloaded one supports (`?refresh=true` lists them again) |
+| `POST /api/inspect/versions/{version}/download` | Downloads a release in the background |
+| `GET /api/inspect/tap/sessions` | Sessions seen by the tap |
+| `GET /api/inspect/tap/sessions/{id}` | One session: connection events and tracks with their groups |
+| `GET /api/inspect/tap/sessions/{id}/messages?since=<seq>` | Its control messages after `seq` |
+| `GET /api/inspect/tap/sessions/{id}/objects?track=<alias>&group=<n>&limit=<n>` | Object headers of a track (of one group), with the decoded content when it was kept |
+| `POST /api/inspect/tap/sessions/{id}/capture?track=<alias>` | Keep and decode the content of that track's next group |
+| `DELETE /api/inspect/tap/sessions` | Forget closed sessions |
+
+While inspect mode is active, the endpoints that would start other branches return **409**, as in load mode.

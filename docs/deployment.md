@@ -75,7 +75,7 @@ Use `--no-deps` when rebuilding a single service: without it Compose may also re
 1. Create a DNS name that resolves to the server's IP from the browsers' network, for example `testbed.example.org`. It can be a private IP: the certificate is obtained with a DNS challenge, so no port needs to be open to the Internet. If the local DNS resolver drops answers with private IPs (DNS rebinding protection), the name must be allowed there.
 2. On the server, `cp .env.template .env` and set `SERVER_HOST=testbed.example.org`, `ACME_DNS` (the DNS API of [acme.sh](https://github.com/acmesh-official/acme.sh/wiki/dnsapi) for the provider that hosts the name, such as `dns_duckdns` or `dns_cf`) and the token variables that API expects (`DuckDNS_Token`, `CF_Token`…).
 3. `docker compose up -d --build`.
-4. Make the server's ports reachable from the browsers: **80/tcp** and **443/tcp** (page), **8443/tcp** (DASH), **4433/udp** (MoQ), **8189/udp** (WebRTC media) and **8189/tcp** (WebRTC signalling). QUIC and WebRTC run over UDP: 4433/udp and 8189/udp must be open in every firewall between browser and server.
+4. Make the server's ports reachable from the browsers: **80/tcp** and **443/tcp** (page), **8443/tcp** (DASH), **4433/udp** (MoQ), **8189/udp** (WebRTC media) and **8189/tcp** (WebRTC signalling), plus **4434/udp** for the MoQ inspector ([inspection.md](inspection.md)). QUIC and WebRTC run over UDP: 4433/udp and 8189/udp must be open in every firewall between browser and server.
 5. Open `https://testbed.example.org`. On the first start the certificate takes a couple of minutes: until then the page is only served over HTTP and MoQ is down.
 
 The SFU announces in its ICE candidates the IPv4 address `SERVER_HOST` resolves to from inside the container; if that is not the address the browsers reach (or the name does not resolve there), set it with `SERVER_IP`. If it cannot resolve the name and there is no `SERVER_IP`, the SFU exits with an error in its log and Docker restarts it. MediaMTX receives `SERVER_IP`, or `SERVER_HOST` when it is not set.
@@ -101,6 +101,8 @@ Published on the host:
 | 4433/udp | router → `moq-relay:4433` | yes | MoQ over QUIC / WebTransport |
 | 8189/udp | router → SFU or MediaMTX | yes | WebRTC ICE, DTLS and SRTP |
 | 8189/tcp | router → SFU or MediaMTX | yes | WebRTC signalling: mediasoup's WebSocket or MediaMTX's WHEP |
+| 4434/udp | `moq-tap` | no | MoQ inspector's tap: sessions of the clients being inspected ([inspection.md](inspection.md)) |
+| 4434/tcp | `moq-tap` | no | Fingerprint of the tap's self-signed certificate (local mode) |
 
 The ports are fixed. The signalling of both WebRTC servers (mediasoup's WebSocket and MediaMTX's WHEP request) crosses the router's WebRTC queue and suffers its network profile, like the media. Internal ports are listed in [architecture.md](architecture.md#ports).
 

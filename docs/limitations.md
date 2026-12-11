@@ -93,6 +93,16 @@ Results from the branch that publishes to an external relay ([load-testing.md](l
 - **The Object IDs carry time too.** The same extension numbers the objects of a group by their time within it (0, 1500, 3000… at 90 kHz), so over MoQ Transport the Object IDs of a group are not consecutive; this is valid MoQ Transport and the relays forward it unchanged. A subscriber that only accepts consecutive Object IDs (the comparison's `@moq/watch` built from `c19c723`) keeps only each group's first object, the keyframe: one frame per second. Relays that also speak moq-lite (moq-dev) hide it, because moq-lite carries no Object IDs. The load page's preview therefore uses a published `@moq/watch` of the same family as the load publisher; other subscribers (another implementation's player, load-generating clients) must accept non-consecutive Object IDs.
 - **No bandwidth estimate over MoQ Transport.** `@moq/watch` chooses renditions with the relay's receive estimate, which it gets only over moq-lite (PROBE messages); MoQ Transport has none, and the browser does not estimate it itself. Over MoQ Transport, which is what the load page's preview always offers, there is no bandwidth-driven choice: the `<moq-watch>` element caps it to the on-screen size of the video, and the preview, built without that element, always takes the best rendition. Rendition choices and switches are therefore not a result about the relay. Clients that generate load should pin their rendition.
 - **The publisher → relay leg** leaves through Docker's bridge and the host's NAT and has no network emulation; the publisher shares the orchestrator's machine with the master source.
+- **The Object ID numbering depends on the moq-cli version.** Seen with the MoQ inspector: moq-cli 0.14.x numbers the objects of a group consecutively (0, 1, 2…) and declares the track's `TIMESCALE` property (0x08); 0.22.x numbers them by time and declares `ID_TIMESCALE` (0x40B70). A subscriber that works with one may not work with the other.
+
+## MoQ inspector
+
+The `/inspect` page ([inspection.md](inspection.md)) is for understanding the protocol, not for measuring it:
+
+- **The tap adds a hop.** Each client talks to the tap and the tap to the relay over a second QUIC connection with its own handshake and congestion control, so timings seen through it are not those of a direct connection; nothing it shows is a measurement.
+- **With raw QUIC (`moqt://`) the tap picks the version**, the client's first offer, before the relay is involved; with WebTransport the relay picks, as without the tap.
+- **The relay sees every inspected client as coming from the server's address.**
+- **Only MoQ Transport draft 18 is decoded**; other drafts and moq-lite are shown as type, length and hex.
 
 ## Operational caveats
 

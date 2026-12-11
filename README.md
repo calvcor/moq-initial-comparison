@@ -38,6 +38,7 @@ Open `http://localhost`. Locally no `.env` is needed. To deploy on a server, giv
 | [QoE](docs/qoe.md) | QoE evaluation (recording, VMAF, LL-GABR model); under construction |
 | [Campaigns](docs/campaigns.md) | Unattended batteries of runs, workers, parallel runs, analysis and comparison |
 | [Load testing](docs/load-testing.md) | The branch that publishes the stream to an external MoQ relay, stream modes and the Load campaigns page |
+| [MoQ inspector](docs/inspection.md) | The `/inspect` page: any moq-cli release publishing through a transparent tap to an external relay, with negotiated versions, control messages and objects decoded; measures nothing |
 | [Network emulation](docs/network-emulation.md) | The router: queues, link profiles, rate limiters, per-client slots, counters |
 | [Adaptation and experiments](docs/adaptation-and-experiments.md) | How each player adapts quality, and the declared experiments |
 | [Limitations](docs/limitations.md) | Confounders and known issues to declare with any result |

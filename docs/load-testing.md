@@ -4,12 +4,13 @@ The load-testing branch publishes the testbed's stream to an **external MoQ rela
 
 ## Stream modes
 
-The orchestrator runs in one of two modes, shown as `mode` in `GET /api/status`:
+The orchestrator runs in one of three modes, shown as `mode` in `GET /api/status`:
 
 | Mode | Branches running | Started from |
 | :--- | :--- | :--- |
 | `comparison` | LL-DASH, MoQ (to the local relay) and WebRTC | Dashboard, `POST /api/start`, measurement campaigns |
 | `load` | Only the load branch, publishing to the configured external relay | Load campaigns page, `POST /api/load/start` |
+| `inspect` | Only the MoQ inspector branch, publishing through the tap to an external relay ([inspection.md](inspection.md)) | MoQ inspector page, `POST /api/inspect/start` |
 
 - **The master source is the same process with the same arguments in both modes.** Its `tee` always sends a copy to UDP 5006; outside load mode nobody listens and the kernel drops those datagrams. Only the packagers change with the mode, so the encoder delay measured in one mode holds for the other. The extra output still shares the encoder process (see [architecture.md](architecture.md#master-source)): measure the encoder delay with `POST /api/trace` to confirm it costs nothing.
 - **The modes exclude each other.** In load mode, the endpoints that would start the other branches (`POST /api/start`, `/api/config`, `/api/qoe/recordings`, starting, enqueuing or previewing a measurement campaign, resuming the campaign queue) return 409. Load mode does not start while a measurement campaign is running, paused or previewed.
