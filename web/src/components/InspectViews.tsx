@@ -51,6 +51,13 @@ export const roleLabel = (role: TapSession['role'], decoded = true) =>
         ? t('Sin rol aún', 'No role yet')
         : t('Cliente', 'Client');
 
+// Qué dice el número de stream de QUIC (RFC 9000 §2.1): el bit 0, quién lo abrió (cliente o relay; en la conexión del
+// cliente, el tap habla por el relay) y el bit 1, si es unidireccional
+const streamKind = (id: number, client: string) =>
+  `${id % 2 === 0 ? `${t('lo abrió el cliente', 'opened by the client')} (${client})` : t('lo abrió el relay', 'opened by the relay')}, ${
+    id & 2 ? t('unidireccional', 'unidirectional') : t('bidireccional', 'bidirectional')
+  } (${id} = 4·${Math.floor(id / 4)} + ${id % 4})`;
+
 // La implementación que se anuncia en SETUP (opción MOQT_IMPLEMENTATION), si la manda
 export function implementation(messages: TapMessage[] | null, dir: 'down' | 'up'): string | null {
   const setup = messages?.find((m) => m.dir === dir && m.type === 'SETUP');
@@ -223,6 +230,12 @@ const MessageList: React.FC<{ messages: TapMessage[]; started: number; client: s
           <span>({t('lo envía el relay', 'sent by the relay')})</span>
         </span>
       </div>
+      <p className="text-[11px] text-slate-500">
+        {t(
+          'Stream: el número de QUIC en la conexión entre este cliente y el tap (pasa el ratón para verlo explicado). Su resto al dividir entre 4 dice quién lo abrió y de qué tipo es: 0, bidireccional del cliente; 1, bidireccional del relay; 2, unidireccional del cliente; 3, unidireccional del relay. Cada extremo numera los suyos de 4 en 4, y los primeros los usa HTTP/3 (en WebTransport, el 0 es el CONNECT y 2, 6, 10 y 3, 7, 11 son de control y QPACK). La conexión entre el tap y el relay numera los suyos aparte: el mismo número en otra sesión es otro stream.',
+          'Stream: the QUIC number on the connection between this client and the tap (hover for an explanation). Its remainder when divided by 4 tells who opened it and its kind: 0, bidirectional from the client; 1, bidirectional from the relay; 2, unidirectional from the client; 3, unidirectional from the relay. Each end numbers its own in steps of 4, and HTTP/3 takes the first ones (in WebTransport, 0 is the CONNECT and 2, 6, 10 and 3, 7, 11 are control and QPACK). The tap–relay connection numbers its own separately: the same number in another session is another stream.',
+        )}
+      </p>
       <div className="max-h-[65vh] overflow-auto">
         <table className="w-full text-xs">
           <thead className="text-slate-500 text-left sticky top-0 bg-slate-900">
@@ -248,7 +261,7 @@ const MessageList: React.FC<{ messages: TapMessage[]; started: number; client: s
                   <td className="pr-3" title={m.dir === 'down' ? toRelay : fromRelay}>
                     {m.dir === 'down' ? <ArrowRight className="w-3.5 h-3.5 text-sky-400" /> : <ArrowLeft className="w-3.5 h-3.5 text-amber-400" />}
                   </td>
-                  <td className="pr-3 text-slate-400">{m.stream}</td>
+                  <td className="pr-3 text-slate-400" title={m.stream !== null && m.stream !== undefined ? streamKind(m.stream, client) : undefined}>{m.stream}</td>
                   <td className={`pr-3 font-semibold ${m.type.includes('ERROR') ? 'text-rose-300' : 'text-slate-100'}`}>{m.type}</td>
                   <td className="pr-3 text-slate-300">{m.track ?? ''}</td>
                   <td className="pr-3 text-slate-400 truncate max-w-[32rem]">{summary(m)}</td>
