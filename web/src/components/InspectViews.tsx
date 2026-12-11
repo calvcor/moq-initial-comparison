@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Camera } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Camera } from 'lucide-react';
 import type { TapMessage, TapObject, TapSession, TapSessionDetail, TapTrack } from '../types';
 import { t } from '../lib/i18n';
 
@@ -212,10 +212,16 @@ const MessageList: React.FC<{ messages: TapMessage[]; started: number; client: s
       </p>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-400">
         <span>{t('Sentido (el tap está en medio y ve los dos):', 'Direction (the tap sits in between and sees both):')}</span>
-        <span className="font-mono text-sky-300">{toRelay}</span>
-        <span>{t('lo envía este cliente', 'sent by this client')}</span>
-        <span className="font-mono text-amber-300">{fromRelay}</span>
-        <span>{t('lo envía el relay', 'sent by the relay')}</span>
+        <span className="flex items-center gap-1.5">
+          <ArrowRight className="w-3.5 h-3.5 text-sky-400" />
+          <span className="font-mono text-sky-300">{toRelay}</span>
+          <span>({t('lo envía este cliente', 'sent by this client')})</span>
+        </span>
+        <span className="flex items-center gap-1.5">
+          <ArrowLeft className="w-3.5 h-3.5 text-amber-400" />
+          <span className="font-mono text-amber-300">{fromRelay}</span>
+          <span>({t('lo envía el relay', 'sent by the relay')})</span>
+        </span>
       </div>
       <div className="max-h-[65vh] overflow-auto">
         <table className="w-full text-xs">
@@ -223,7 +229,7 @@ const MessageList: React.FC<{ messages: TapMessage[]; started: number; client: s
             <tr>
               <th className="py-1 pr-3">#</th>
               <th className="pr-3">{t('Tiempo', 'Time')}</th>
-              <th className="pr-3">{t('Sentido', 'Direction')}</th>
+              <th className="pr-3" />
               <th className="pr-3">Stream</th>
               <th className="pr-3">{t('Tipo', 'Type')}</th>
               <th className="pr-3">{t('Pista', 'Track')}</th>
@@ -239,8 +245,8 @@ const MessageList: React.FC<{ messages: TapMessage[]; started: number; client: s
                 >
                   <td className="py-1 pr-3 text-slate-500">{m.seq}</td>
                   <td className="pr-3 text-slate-400" title={clock(m.t)}>{fmtMs(m.t - started)}</td>
-                  <td className={`pr-3 whitespace-nowrap ${m.dir === 'down' ? 'text-sky-300' : 'text-amber-300'}`}>
-                    {m.dir === 'down' ? toRelay : fromRelay}
+                  <td className="pr-3" title={m.dir === 'down' ? toRelay : fromRelay}>
+                    {m.dir === 'down' ? <ArrowRight className="w-3.5 h-3.5 text-sky-400" /> : <ArrowLeft className="w-3.5 h-3.5 text-amber-400" />}
                   </td>
                   <td className="pr-3 text-slate-400">{m.stream}</td>
                   <td className={`pr-3 font-semibold ${m.type.includes('ERROR') ? 'text-rose-300' : 'text-slate-100'}`}>{m.type}</td>
