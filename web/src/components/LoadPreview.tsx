@@ -35,7 +35,15 @@ function num(stats: any, ...keys: string[]): number | undefined {
   return undefined;
 }
 
-export const LoadPreview: React.FC<{ relayUrl: string; namespace: string }> = ({ relayUrl, namespace }) => {
+/**
+ * streamId: identificador de la emisión de carga (stream_id de /api/load), que cambia cada vez que arranca su publicador
+ * (Iniciar, o el supervisor al relanzarla). Al cambiar, el reproductor se abre de nuevo, con sus contadores a cero.
+ */
+export const LoadPreview: React.FC<{ relayUrl: string; namespace: string; streamId: number }> = ({
+  relayUrl,
+  namespace,
+  streamId,
+}) => {
   const [open, setOpen] = useState(false);
   const [delayMs, setDelayMs] = useState(0);
   const [track, setTrack] = useState('');
@@ -124,15 +132,15 @@ export const LoadPreview: React.FC<{ relayUrl: string; namespace: string }> = ({
       window.clearInterval(timer);
       return;
     }
-  }, [open, browsable, relayUrl, namespace]);
+  }, [open, browsable, relayUrl, namespace, streamId]);
 
   // Latencia objetivo y calidad, sin reabrir el reproductor
   useEffect(() => {
     delaySignalRef.current?.set(delayValue(playerRef.current, delayMs));
-  }, [delayMs, open]);
+  }, [delayMs, open, streamId]);
   useEffect(() => {
     targetSignalRef.current?.set(track ? { name: track } : undefined);
-  }, [track, open]);
+  }, [track, open, streamId]);
 
   const fmt = (v: number | undefined, digits = 0) => (v === undefined ? '--' : v.toFixed(digits));
 
@@ -220,8 +228,8 @@ export const LoadPreview: React.FC<{ relayUrl: string; namespace: string }> = ({
             </dl>
             <p className="text-[11px] text-slate-500">
               {t(
-                'El timestamp es el del último frame decodificado; en directo debe avanzar. En la consola, window.loadPreviewPlayer.',
-                'The timestamp is that of the last decoded frame; live, it must advance. In the console, window.loadPreviewPlayer.',
+                'El timestamp es el del último frame decodificado; en directo debe avanzar. Al reiniciarse la fuente, el reproductor se abre de nuevo y los contadores vuelven a cero. En la consola, window.loadPreviewPlayer.',
+                'The timestamp is that of the last decoded frame; live, it must advance. When the source restarts, the player reopens and its counters start from zero. In the console, window.loadPreviewPlayer.',
               )}
             </p>
           </div>

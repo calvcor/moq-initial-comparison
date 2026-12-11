@@ -232,7 +232,7 @@ export const LoadCampaignPage: React.FC = () => {
 
         {/* Con la configuración guardada (la que usa el publicador), no con la del formulario sin guardar */}
         {state?.config.relay_url ? (
-          <LoadPreview relayUrl={state.config.relay_url} namespace={state.config.namespace} />
+          <LoadPreview relayUrl={state.config.relay_url} namespace={state.config.namespace} streamId={state.stream_id} />
         ) : null}
 
         <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 grid gap-4 md:grid-cols-2 text-xs">
