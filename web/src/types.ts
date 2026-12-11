@@ -677,6 +677,7 @@ export interface TapSession {
   inspector_publisher: boolean; // el publicador del inspector (por su IP)
   decoded: boolean; // versión que se decodifica (draft 18)
   started_ms: number;
+  capture_origin_ms: number; // origen común de los tiempos de todas las sesiones (inicio de la captura), reloj del tap
   role: 'publisher' | 'subscriber' | null;
   transport: 'webtransport' | 'quic';
   offered: string | null;

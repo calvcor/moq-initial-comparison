@@ -35,6 +35,11 @@ export function useJson<T>(url: string | null, ms = POLL_MS): T | null {
 
 const fmtBytes = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${(n / 1e3).toFixed(1)} kB` : `${n} B`);
 const fmtMs = (ms: number) => `${(ms / 1000).toFixed(3)} s`;
+// Hora del reloj del tap, con milisegundos
+const clock = (ms: number) => {
+  const d = new Date(ms);
+  return `${d.toLocaleTimeString([], { hour12: false })}.${String(d.getMilliseconds()).padStart(3, '0')}`;
+};
 
 // Sin mensajes decodificados (moq-lite, otro draft) no se sabe si un cliente publica o reproduce
 export const roleLabel = (role: TapSession['role'], decoded = true) =>
@@ -129,7 +134,7 @@ export const SessionDetail: React.FC<{ id: number }> = ({ id }) => {
           </button>
         ))}
       </div>
-      {tab === 'messages' && <MessageList messages={messages} started={detail.started_ms} />}
+      {tab === 'messages' && <MessageList messages={messages} started={detail.capture_origin_ms ?? detail.started_ms} />}
       {tab === 'tracks' && <TrackExplorer sessionId={id} tracks={detail.tracks} />}
       {tab === 'connection' && (
         <div className="space-y-3">
@@ -141,6 +146,10 @@ export const SessionDetail: React.FC<{ id: number }> = ({ id }) => {
             <KV k={t('Relay', 'Relay')} v={detail.upstream_url ?? '--'} />
             <KV k={t('Origen de la página', 'Page origin')} v={detail.origin ?? '--'} />
             <KV k={t('Dirección del cliente', 'Client address')} v={detail.peer ?? '--'} />
+            <KV
+              k={t('Inicio de la sesión', 'Session start')}
+              v={`${fmtMs(detail.started_ms - (detail.capture_origin_ms ?? detail.started_ms))} (${clock(detail.started_ms)})`}
+            />
             <KV k={t('Bytes →relay / ←relay', 'Bytes →relay / ←relay')} v={`${fmtBytes(detail.bytes.down)} / ${fmtBytes(detail.bytes.up)}`} />
           </div>
           {detail.transport === 'quic' && (
@@ -194,8 +203,8 @@ const MessageList: React.FC<{ messages: TapMessage[]; started: number }> = ({ me
     <div className="space-y-3">
       <p className="text-[11px] text-slate-500">
         {t(
-          '→ va del cliente al relay; ← del relay al cliente. En draft 18 cada petición (SUBSCRIBE, FETCH...) va por su propio stream bidireccional y la respuesta vuelve por él: la columna Stream los empareja. Pulsa un mensaje para ver sus campos y sus bytes.',
-          '→ goes from the client to the relay; ← from the relay to the client. In draft 18 each request (SUBSCRIBE, FETCH...) has its own bidirectional stream and the reply comes back on it: the Stream column pairs them. Click a message to see its fields and bytes.',
+          'Tiempo: cuándo recibió el tap los bytes de cada mensaje, con su propio reloj, contado desde el inicio de la captura (el mismo origen en todas las sesiones, así que se pueden comparar entre tramos; pasa el ratón por encima para ver la hora). Los mensajes de control no llevan hora propia. → va del cliente al relay; ← del relay al cliente. En draft 18 y en moq-lite cada petición (SUBSCRIBE, FETCH...) va por su propio stream bidireccional y la respuesta vuelve por él: la columna Stream los empareja. Pulsa un mensaje para ver sus campos y sus bytes.',
+          'Time: when the tap received each message’s bytes, by its own clock, counted from the start of the capture (the same origin for every session, so hops can be compared; hover to see the clock time). Control messages carry no time of their own. → goes from the client to the relay; ← from the relay to the client. In draft 18 and moq-lite each request (SUBSCRIBE, FETCH...) has its own bidirectional stream and the reply comes back on it: the Stream column pairs them. Click a message to see its fields and bytes.',
         )}
       </p>
       <div className="max-h-[65vh] overflow-auto">
@@ -219,7 +228,7 @@ const MessageList: React.FC<{ messages: TapMessage[]; started: number }> = ({ me
                   className={`cursor-pointer border-t border-slate-800 ${open === m.seq ? 'bg-indigo-950/60' : 'hover:bg-slate-800/50'}`}
                 >
                   <td className="py-1 pr-3 text-slate-500">{m.seq}</td>
-                  <td className="pr-3 text-slate-400">{fmtMs(m.t - started)}</td>
+                  <td className="pr-3 text-slate-400" title={clock(m.t)}>{fmtMs(m.t - started)}</td>
                   <td className="pr-3">
                     {m.dir === 'down' ? <ArrowRight className="w-3.5 h-3.5 text-sky-400" /> : <ArrowLeft className="w-3.5 h-3.5 text-amber-400" />}
                   </td>

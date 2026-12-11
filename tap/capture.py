@@ -194,10 +194,14 @@ class CaptureObserver(Observer):
     def __init__(self):
         self.captures: dict[int, Capture] = {}
         self.first_id = 0  # las sesiones anteriores a un reinicio no se capturan aunque llegue algún evento suyo
+        # Origen común de tiempos: todas las horas las pone el tap con su reloj al recibir los bytes, y la página las
+        # cuenta desde aquí (el arranque del tap o el último reinicio de la captura) para comparar sesiones
+        self.origin_ms = now_ms()
 
     def forget_before(self, first_id: int) -> None:
         self.first_id = first_id
         self.captures.clear()
+        self.origin_ms = now_ms()
 
     # --- conexión ---
 
@@ -528,7 +532,7 @@ class CaptureObserver(Observer):
     def summary(self, c: Capture) -> dict:
         s = c.session
         return {"id": s.id, "path": s.path, "peer": s.peer, "inspector_publisher": bool(s.peer and s.peer in publisher_ips()),
-                "decoded": bool(c.protocol and (moqt.draft_number(c.protocol) == 18 or moqlite.lite_draft(c.protocol))), "started_ms": c.started_ms, "role": c.role(), "transport": c.transport, "offered": c.offered,
+                "capture_origin_ms": self.origin_ms, "decoded": bool(c.protocol and (moqt.draft_number(c.protocol) == 18 or moqlite.lite_draft(c.protocol))), "started_ms": c.started_ms, "role": c.role(), "transport": c.transport, "offered": c.offered,
                 "protocol": c.protocol, "status": c.status, "origin": c.origin, "user_agent": c.user_agent,
                 "upstream_url": c.upstream_url, "closed": c.closed, "bytes": c.bytes, "messages": len(c.messages),
                 "tracks": len(c.tracks), "errors": c.errors[-5:]}
