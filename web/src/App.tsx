@@ -370,6 +370,10 @@ export function App() {
   // con los del trabajador y falsearían sus medidas
   const campaign = serverStatus?.campaign;
   const campaignRunning = campaign?.state === 'running';
+  // En modo carga (página Campañas de carga) solo corre la rama de carga: DASH, MoQ y WebRTC están parados y sus
+  // reproductores no se montan
+  const loadMode = serverStatus?.mode === 'load';
+  const hidePlayers = campaignRunning || loadMode;
 
   // Cada reproductor se remonta cuando cambia el identificador de su emisión en el servidor, sea quien sea
   // quien la haya reiniciado (esta pestaña, otra, la API o el supervisor).
@@ -410,6 +414,9 @@ export function App() {
             <a href="/campaign" className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-indigo-300 hover:border-indigo-500">
               {t('Campañas de medida', 'Measurement campaigns')}
             </a>
+            <a href="/load" className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-indigo-300 hover:border-indigo-500">
+              {t('Campañas de carga', 'Load campaigns')}
+            </a>
             <div className="flex items-center space-x-2 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800">
               <Cpu className="w-4 h-4 text-slate-400" />
               <span className="text-slate-400">Pipeline:</span>
@@ -440,6 +447,16 @@ export function App() {
               ': it controls the stream and the network, and the players in this tab are not mounted, so they do not share the emulated network with the worker’s.',
             )}{' '}
             <a href="/campaign" className="underline hover:text-white">{t('Ir a la campaña', 'Go to the campaign')}</a>
+          </div>
+        )}
+
+        {loadMode && (
+          <div className="px-4 py-3 rounded-xl border border-fuchsia-500/40 bg-fuchsia-950/40 text-xs text-fuchsia-200">
+            {t(
+              'Emisión en modo carga: solo corre la rama de las pruebas de carga, que publica en un relay externo. DASH, MoQ y WebRTC están parados y sus reproductores no se montan.',
+              'Stream in load mode: only the load-testing branch runs, publishing to an external relay. DASH, MoQ and WebRTC are stopped and their players are not mounted.',
+            )}{' '}
+            <a href="/load" className="underline hover:text-white">{t('Ir a Campañas de carga', 'Go to Load campaigns')}</a>
           </div>
         )}
 
@@ -522,7 +539,7 @@ export function App() {
 
         {/* Reproductores lado a lado */}
         <div className={`grid gap-4 ${gridCols(players)}`}>
-          {players.dash && !campaignRunning && <DashPlayer
+          {players.dash && !hidePlayers && <DashPlayer
             key={`dash-${dashStreamId}`}
             url={dashManifestUrl(serverStatus)}
             timecodes={serverStatus?.timecodes}
@@ -532,7 +549,7 @@ export function App() {
             onMetricsUpdate={(m) => setDashMetrics((prev) => ({ ...prev, ...m }))}
           />}
 
-          {players.moq && !campaignRunning && <MoqPlayer
+          {players.moq && !hidePlayers && <MoqPlayer
             key={`moq-${moqStreamId}`}
             url={`https://${serverStatus?.moq_host || window.location.hostname}:${serverStatus?.moq_port ?? 4433}/anon`}
             timecodes={serverStatus?.timecodes}
@@ -543,7 +560,7 @@ export function App() {
             onMetricsUpdate={(m) => setMoqMetrics((prev) => ({ ...prev, ...m }))}
           />}
 
-          {players.rtc && !campaignRunning && <RtcPlayer
+          {players.rtc && !hidePlayers && <RtcPlayer
             key={`rtc-${rtcStreamId}`}
             timecodes={serverStatus?.timecodes}
             isStreaming={isStreaming}

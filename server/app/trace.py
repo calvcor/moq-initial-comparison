@@ -31,8 +31,9 @@ PTS_MAX_DRIFT = 60 * 90000  # 60 s en ticks de 90 kHz: descarta PTS corruptos le
 class FrameLog:
     def __init__(self):
         self.lock = threading.Lock()
-        self.frames = {"dash": {}, "moq": {}, "rtc": {}}     # rama -> stream -> ([pts...], [(llegada, reenvío)...])
-        self.first_pts = {"dash": {}, "moq": {}, "rtc": {}}  # rama -> stream -> PTS del primer frame que dejó pasar la compuerta
+        # "load": la rama de las pruebas de carga (load.py), que solo corre en modo carga
+        self.frames = {"dash": {}, "moq": {}, "rtc": {}, "load": {}}     # rama -> stream -> ([pts...], [(llegada, reenvío)...])
+        self.first_pts = {"dash": {}, "moq": {}, "rtc": {}, "load": {}}  # rama -> stream -> PTS del primer frame que dejó pasar la compuerta
         self.stamps = {}    # stream -> ([marca ms...], [número de frame...]). Se borra lo más antiguo para no crecer indefinidamente, KEEP + 10 s de margen
         self.pts_base = {}  # stream -> PTS del frame 0 de la fuente actual
         # Retraso de la fuente: la marca quemada (hora de pared) menos lo que le toca por su número de frame

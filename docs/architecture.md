@@ -10,7 +10,7 @@ One FFmpeg process encodes the source once and hands the same H.264 bitstream to
                  │ BBB 1080p60 or ToS 1080p24 in a loop, or RTSP camera │
                  │ + text clock + burnt-in binary timecode, 1-5 rungs   │
                  └───────┬─────────────────┬─────────────────┬──────────┘
-            MPEG-TS/UDP  │ :5001           │ :5002           │ :5003     (:5004 QoE recorder, :5005 camera reference)
+            MPEG-TS/UDP  │ :5001           │ :5002           │ :5003     (:5004 QoE recorder, :5005 camera reference, :5006 load branch)
                          ▼                 ▼                 ▼
                  ┌──────────────┐  ┌──────────────┐  ┌──────────────────────────┐
                  │ tsgate.py    │  │ tsgate.py    │  │ tsgate.py                │
@@ -96,6 +96,7 @@ Published ports and what crosses the router are in [deployment.md](deployment.md
 | :--- | :--- | :--- |
 | 5001-5004/udp | orchestrator (loopback) | Master source outputs: DASH, MoQ, WebRTC, QoE recorder |
 | 5005/udp | orchestrator (loopback) | Camera reference for VMAF (camera source only) |
+| 5006/udp | orchestrator (loopback) | Master source output for the load-testing branch, listened to only in load mode ([load-testing.md](load-testing.md)) |
 | 5010/udp | orchestrator (loopback) | Frame timestamps from the TS gates to `trace.py` |
 | 5020+/udp | orchestrator (loopback) | RTP and RTCP of each rendition, FFmpeg → `rtprelay.py` (mediasoup) |
 | 8000/tcp | orchestrator | API and LL-DASH origin (FFmpeg publishes to `127.0.0.1:8000/media/dash/`) |
@@ -119,7 +120,7 @@ ffmpeg -re -stream_loop -1 -i <video> -re -stream_loop -1 -i <video> \
   -c:v libx264 -preset ultrafast -tune zerolatency -threads 4 -x264opts repeat-headers=1 \
   -b:v:0 <kbps>k -maxrate:v:0 <1.2 x kbps>k -bufsize:v:0 <kbps>k ... \
   -g <gop> -keyint_min <gop> -sc_threshold 0 -r 60 -c:a libopus -ac 2 -b:a 128k -max_interleave_delta 1 \
-  -f tee "[f=mpegts:pes_payload_size=0]udp://127.0.0.1:5001?pkt_size=1316|...5002|...5003|...5004"
+  -f tee "[f=mpegts:pes_payload_size=0]udp://127.0.0.1:5001?pkt_size=1316|...5002|...5003|...5004|...5006"
 ```
 
 - **Two inputs of the same file**, one for video and one for audio. The MP4 interleaves both in 0.5 s blocks; with a single real-time input the audio arrives in bursts and the muxer holds the video back.
@@ -130,7 +131,7 @@ ffmpeg -re -stream_loop -1 -i <video> -re -stream_loop -1 -i <video> \
 - **Rate cap**: each rendition has `-maxrate` at 120 % and a 1 s VBV, so the nominal bitrate is a reliable reference for adaptation and network emulation.
 - **Rendition label** burnt in at the top right (`720p 2000 kbps`), to see at a glance which one is playing.
 - **Binary timecode** burnt into each rendition after scaling; it is what the dashboard reads (see [latency-measurement.md](latency-measurement.md)).
-- **Outputs**: UDP 5001 (DASH), 5002 (MoQ), 5003 (WebRTC) and 5004, which is only listened to while a QoE test records (see [qoe.md](qoe.md)); with nobody listening, the kernel drops its packets. With the camera there is a fifth output, 5005 (camera reference).
+- **Outputs**: UDP 5001 (DASH), 5002 (MoQ), 5003 (WebRTC), 5004, which is only listened to while a QoE test records (see [qoe.md](qoe.md)), and 5006, which is only listened to in load mode (see [load-testing.md](load-testing.md)); with nobody listening, the kernel drops their packets. With the camera there is one more output, 5005 (camera reference).
 
 Changing the GOP, the ladder or the source restarts the source; changing segment or fragment duration only restarts the packagers. **Stop pipeline** also stops the source, which is what uses CPU, and leaves the server idle; the stop survives container and host restarts (marker `media/.stopped`).
 
@@ -287,7 +288,7 @@ By default the master source emits video only, so none of the three branches car
 The platform recovers from restarts and crashes without reloading the tab:
 
 - **Stream identifier.** Every time a packager starts, its `stream_id` in `/api/status` changes. Any open dashboard remounts that player when it sees it, whoever caused the restart (that tab, another one, the API or the supervisor). The WebRTC player still waits 8 s after its packager starts before connecting.
-- **Supervisor in the orchestrator.** Every second it checks the source and the three packagers and relaunches what has died, at least 3 s after the previous start; DASH also when it has published nothing to the origin for `max(10 s, 3 × segment)`. A dead source relaunches the whole pipeline; each packager is relaunched separately so the other branches are not interrupted. It does nothing while the stream is stopped on purpose.
+- **Supervisor in the orchestrator.** Every second it checks the source and the packagers of the current mode (the three branches, or only the load branch in load mode; see [load-testing.md](load-testing.md)) and relaunches what has died, at least 3 s after the previous start; DASH also when it has published nothing to the origin for `max(10 s, 3 × segment)`. A dead source relaunches the whole pipeline; each packager is relaunched separately so the other branches are not interrupted. It does nothing while the stream is stopped on purpose.
 - **Watchdog in each player.** If 10 s pass without a new picture (after a 20 s grace period from the player's start), the player is recreated. Freeze counters are kept.
 - **Backend down.** After three failed status requests the dashboard shows "Disconnected" and reconnects when the backend returns.
 
@@ -367,6 +368,7 @@ moq-initial-comparison/
 │       ├── main.py               # Control API, process lifecycle, supervisor
 │       ├── source.py             # Source video download
 │       ├── tsgate.py             # MPEG-TS gate: IDR start, continuity, frame times
+│       ├── load.py               # Load-testing branch: stream mode, external relay, publisher command
 │       ├── origin.py             # In-memory LL-DASH origin, AST calibration, UTCTiming rewrite
 │       ├── rtprelay.py           # RTP relay to mediasoup, optional pacer
 │       ├── trace.py              # Per-frame stage times for the latency breakdown

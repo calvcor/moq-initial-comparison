@@ -5,6 +5,7 @@ The orchestrator (`server/app/main.py`, FastAPI) serves its API under `/api` thr
 General conventions:
 
 - While a campaign is running, the endpoints that change the stream or the network (`POST /api/config`, `/api/start`, `/api/stop`, `/api/network`, `/api/qoe/recordings`) return **409**: the campaign owns them (see [campaigns.md](campaigns.md#while-a-campaign-runs)). The text analyses and comparisons (`/api/compare`, `/api/campaigns/{id}/analysis`, `/api/campaigns-compare`) also return 409 then, so as not to load the orchestrator during a measurement.
+- In load mode (see [load-testing.md](load-testing.md)), the endpoints that would start the other branches (`POST /api/config`, `/api/start`, `/api/qoe/recordings`, starting, enqueuing or previewing a campaign, `POST /api/campaigns-queue/resume`) return **409**.
 - Endpoints that produce text accept `lang=en` for English (default `es`).
 - Times are server-clock milliseconds since the epoch unless stated otherwise.
 
@@ -19,6 +20,7 @@ General conventions:
 - [Campaign results and analysis](#campaign-results-and-analysis)
 - [Campaign workers](#campaign-workers)
 - [LL-DASH origin](#ll-dash-origin)
+- [Load branch](#load-branch)
 
 ## Status and clocks
 
@@ -35,16 +37,17 @@ General conventions:
 | `status` | `running` or `stopped` |
 | `config` | Current stream configuration (see [Stream control](#stream-control)) |
 | `master_start_time_ms` | When the master source started |
-| `processes` | Liveness of `master_source`, `dash_pipeline`, `moq_pipeline`, `rtc_pipeline`, and `pipeline` (desired state) |
+| `processes` | Liveness of `master_source`, `dash_pipeline`, `moq_pipeline`, `rtc_pipeline`, `load_pipeline`, and `pipeline` (desired state) |
+| `mode` | `comparison` (LL-DASH, MoQ and WebRTC) or `load` (only the load branch; see [load-testing.md](load-testing.md)) |
 | `stream_ids` | Per branch, an id that changes whenever its packager restarts, so open dashboards reconnect |
 | `source`, `sources` | Download state of Big Buck Bunny (`source`) and of every source video (`sources`) |
 | `camera` | Last known camera probe |
-| `restarts` | Automatic supervisor restarts (`master`, `dash`, `moq`, `rtc`) |
+| `restarts` | Automatic supervisor restarts (`master`, `dash`, `moq`, `rtc`, `load`) |
 | `dash_url`, `dash_http_port`, `dash_path` | Where the browser fetches LL-DASH (always `direct`, through the router) |
 | `rtc_server`, `rtc_ingest`, `rtc_path`, `rtc_signal_port`, `rtc_tls_host` | WebRTC server (`mediasoup` or `mediamtx`), its ingest, the WHEP path with MediaMTX, and the signalling port (mediasoup WebSocket or MediaMTX WHEP, through the router) and TLS host |
 | `moq_port`, `moq_host` | MoQ relay port and host: `SERVER_HOST`, or `null` in local mode (the page's host) |
 | `timecodes` | Timecode layout per rendition |
-| `ingest_anomalies` | Ingest anomaly count per branch |
+| `ingest_anomalies` | Ingest anomaly count per branch (`master`, `dash`, `moq`, `rtc`, `load`) |
 | `source_lag_ms` | How far the source is behind real time over the last 2 s |
 | `dash_availability_drift_ms` | DASH `availabilityStartTime` drift |
 | `network` | Router state: profile and counters |
@@ -213,3 +216,14 @@ Heartbeat body: `worker_id` (1-80 chars), `name` (independent workers only), `mo
 | `DELETE /media/dash/{name}` | Delete |
 
 The origin is in memory (`server/app/origin.py`). The browser reaches it directly through the router and the DASH nginx (port 8443 with `SERVER_HOST`, 8080 without it), never through `nginx-web`. See [protocols/ll-dash.md](protocols/ll-dash.md) and [deployment.md](deployment.md). It also serves `GET /media/dash/utc`, the server clock as ISO 8601 text (`xs:dateTime`, ms precision) for the manifest's `UTCTiming`, through the same path.
+
+## Load branch
+
+The branch that publishes the stream to an external relay for load tests. Details in [load-testing.md](load-testing.md#api).
+
+| Method and path | Description |
+| :--- | :--- |
+| `GET /api/load` | Load-branch state, its relay and namespace, publisher version and last log lines |
+| `PUT /api/load/config` | Saves the relay URL and namespace; while publishing, restarts the branch with them |
+| `POST /api/load/start` | Enters load mode: stops the other packagers and publishes the current stream to the relay |
+| `POST /api/load/stop` | Leaves load mode and stops the whole stream, source included |

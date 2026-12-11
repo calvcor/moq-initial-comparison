@@ -82,6 +82,15 @@ The three branches receive the same broadcast-style stream: H.264 Constrained Ba
 - **Headless browsers** render with their own 60 Hz rhythm and, without a GPU, composite in software; `--software-decode` in the worker script also changes the video decoder. Declare the kind of worker (headless or kiosk, GPU or not) with the results.
 - **Restarts.** A session with pipeline or player restarts is not a clean measurement (`pipeline_restarts`, `dash_player_restarts`, `moq_player_restarts`).
 
+## Load-testing branch
+
+Results from the branch that publishes to an external relay ([load-testing.md](load-testing.md)) must declare:
+
+- **Packaging and publisher differ from the comparison's MoQ branch.** The load branch publishes CMAF (one frame per object) with `moq-cli import fmp4 --cmaf`, after an extra remux of the MPEG-TS to fragmented MP4 (one more process, no re-encoding); the comparison's MoQ branch publishes the `legacy` container straight from the MPEG-TS with `moq import ts`. Between relays this is the same for all, but load-test latencies are not directly comparable with those of the three-way comparison.
+- **MoQ Transport draft 18**, offered alone by the publisher; the catalog is what `moq-cli` writes (hang and MSF `draft-01`), not MSF-02.
+- **The publisher belongs to one of the implementations under test** (moq-dev), which may favour the moq-dev relay; and it requires `moq-cli` from moq `main` (`c19c723` or later), not a published release.
+- **The publisher → relay leg** leaves through Docker's bridge and the host's NAT and has no network emulation; the publisher shares the orchestrator's machine with the master source.
+
 ## Operational caveats
 
 - **Restarting the router** loses the applied network profile (back to unrestricted) and resets its counters.

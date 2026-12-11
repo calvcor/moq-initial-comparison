@@ -37,6 +37,7 @@ Open `http://localhost`. Locally no `.env` is needed. To deploy on a server, giv
 | [Latency measurement](docs/latency-measurement.md) | How glass-to-glass latency is read from the burnt-in timecode, and what it includes |
 | [QoE](docs/qoe.md) | QoE evaluation (recording, VMAF, LL-GABR model); under construction |
 | [Campaigns](docs/campaigns.md) | Unattended batteries of runs, workers, parallel runs, analysis and comparison |
+| [Load testing](docs/load-testing.md) | The branch that publishes the stream to an external MoQ relay, stream modes and the Load campaigns page |
 | [Network emulation](docs/network-emulation.md) | The router: queues, link profiles, rate limiters, per-client slots, counters |
 | [Adaptation and experiments](docs/adaptation-and-experiments.md) | How each player adapts quality, and the declared experiments |
 | [Limitations](docs/limitations.md) | Confounders and known issues to declare with any result |

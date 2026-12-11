@@ -16,7 +16,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 
-from . import moqauth, qoe, source, trace, versions
+from . import load, moqauth, qoe, source, trace, versions
 from .campaign import WORKER_NAME, campaigns
 from . import compare as campaign_compare
 from . import analysis as campaign_analysis
@@ -49,7 +49,8 @@ DASH_PUBLISH_URL = "http://127.0.0.1:8000/media/dash/manifest.mpd"
 ROUTER_URL = os.getenv("ROUTER_URL", "http://router:9000")
 # Marca de "detenido a mano", junto al vídeo para que sobreviva a reinicios del contenedor
 STOPPED_MARKER = os.path.join(os.path.dirname(VIDEO_FILE), ".stopped")
-PACKAGERS = ("dash_pipeline", "moq_pipeline", "rtc_pipeline")
+# load_pipeline: la rama de las pruebas de carga (load.py). Solo corre en modo carga, y entonces las otras tres no
+PACKAGERS = ("dash_pipeline", "moq_pipeline", "rtc_pipeline", "load_pipeline")
 # Con MediaMTX, la compuerta envía el MPEG-TS por UDP directamente a MediaMTX, sin FFmpeg intermedio.
 # MediaMTX fija las pistas de un path UDP la primera vez que lo lee y no las vuelve a leer: con y sin audio
 # van a paths distintos, cada uno en su puerto (ver docker-compose.yml).
@@ -105,6 +106,7 @@ processes = {
     "dash_pipeline": None,
     "moq_pipeline": None,
     "rtc_pipeline": None,
+    "load_pipeline": None,
 }
 master_start_time: float = time.time()
 
@@ -114,10 +116,10 @@ lifecycle = threading.RLock()
 desired_running = False
 # Identificador de cada emisión. Cambia cada vez que arranca su empaquetador, lo provoque quien lo provoque:
 # así cualquier dashboard abierto sabe que debe reconectar ese reproductor.
-stream_ids = {"dash": 0, "moq": 0, "rtc": 0}
-started_at = {"dash": 0.0, "moq": 0.0, "rtc": 0.0}
+stream_ids = {"dash": 0, "moq": 0, "rtc": 0, "load": 0}
+started_at = {"dash": 0.0, "moq": 0.0, "rtc": 0.0, "load": 0.0}
 # Reinicios automáticos hechos por el supervisor (procesos caídos o colgados)
-restarts = {"master": 0, "dash": 0, "moq": 0, "rtc": 0}
+restarts = {"master": 0, "dash": 0, "moq": 0, "rtc": 0, "load": 0}
 # Ambos empaquetadores leen la fuente a través de tsgate.py, que abre el paso justo en un IDR.
 # Así el sondeo inicial de FFmpeg (5 s por defecto) puede acortarse a 1 s.
 PROBE_S = 1.0
@@ -323,6 +325,11 @@ def campaign_guard():
     if running and running["state"] == "running":
         raise HTTPException(status_code=409, detail=f"Hay una campaña en marcha ({running['name']}): ponla en pausa antes")
 
+def load_guard():
+    """En modo carga (docs/load-testing.md) solo corre la rama de carga: lo que arrancaría las otras ramas se rechaza."""
+    if load.state.active:
+        raise HTTPException(status_code=409, detail="La emisión está en modo carga (página Campañas de carga): detén la fuente de carga antes")
+
 def router_clients(clients: dict) -> None:
     """Perfiles propios por cliente en el router ({IP: perfil}; {} los quita): pruebas en paralelo de una campaña."""
     for profile in clients.values():
@@ -385,7 +392,7 @@ def timecode_filter(layout: dict, stream: int) -> str:
 
 # Anomalías de ingesta en los logs de FFmpeg (pérdida UDP interna, paquetes corruptos): invalidan la comparación
 ANOMALY_RE = re.compile(rb"buffer overrun|corrupt|continuity check|non[- ]monoton", re.I)
-log_state = {name: {"offset": 0, "count": 0, "lock": threading.Lock()} for name in ("master", "dash", "moq", "rtc")}
+log_state = {name: {"offset": 0, "count": 0, "lock": threading.Lock()} for name in ("master", "dash", "moq", "rtc", "load")}
 # La búsqueda retiene el GIL: por trozos, para no parar el origen DASH ni la API con un log grande por leer
 ANOMALY_CHUNK = 256 * 1024
 
@@ -587,8 +594,9 @@ def ensure_master_source(force_restart: bool = False):
 
         # pes_payload_size=0: un PES por frame de audio. Por defecto MPEG-TS agrupa ~180 ms de audio y los
         # empaquetadores retienen el vídeo ese tiempo al intercalar.
-        # Emite continuamente por UDP 5001 (DASH), 5002 (MoQ) y 5003 (WebRTC) con cabeceras repetidas para sincronización en caliente
-        # y por 5004 al grabador de las pruebas de QoE (qoe.py), que solo escucha mientras graba
+        # Emite continuamente por UDP 5001 (DASH), 5002 (MoQ) y 5003 (WebRTC) con cabeceras repetidas para sincronización en caliente,
+        # por 5004 al grabador de las pruebas de QoE (qoe.py), que solo escucha mientras graba, y por 5006 a la rama de las
+        # pruebas de carga (load.py), que solo escucha en modo carga. La fuente es la misma en los dos modos.
         master_cmd = (
             f"ffmpeg {inputs}"
             f"-filter_complex \"{graph}\" "
@@ -607,7 +615,7 @@ def ensure_master_source(force_restart: bool = False):
             # con el doble de separación y huecos de más de 50 ms cada segundo. Con 1 µs escribe cada
             # paquete en cuanto lo tiene.
             + f"-max_interleave_delta 1 "
-            f"-f tee \"[f=mpegts:pes_payload_size=0]udp://127.0.0.1:5001?pkt_size=1316|[f=mpegts:pes_payload_size=0]udp://127.0.0.1:5002?pkt_size=1316|[f=mpegts:pes_payload_size=0]udp://127.0.0.1:5003?pkt_size=1316|[f=mpegts:pes_payload_size=0]udp://127.0.0.1:5004?pkt_size=1316\""
+            f"-f tee \"[f=mpegts:pes_payload_size=0]udp://127.0.0.1:5001?pkt_size=1316|[f=mpegts:pes_payload_size=0]udp://127.0.0.1:5002?pkt_size=1316|[f=mpegts:pes_payload_size=0]udp://127.0.0.1:5003?pkt_size=1316|[f=mpegts:pes_payload_size=0]udp://127.0.0.1:5004?pkt_size=1316|[f=mpegts:pes_payload_size=0]udp://127.0.0.1:{load.LOAD_PORT}?pkt_size=1316\""
         )
         if camera:
             # Referencia para el VMAF: casi sin pérdidas (REFERENCE_QP), mismo GOP y mismos PTS que la
@@ -706,8 +714,11 @@ def get_status():
             "dash_pipeline": alive("dash_pipeline"),
             "moq_pipeline": alive("moq_pipeline"),
             "rtc_pipeline": alive("rtc_pipeline"),
+            "load_pipeline": alive("load_pipeline"),
             "pipeline": desired_running,
         },
+        # Modo de la emisión: "comparison" (DASH, MoQ y WebRTC) o "load" (solo la rama de carga; docs/load-testing.md)
+        "mode": "load" if load.state.active else "comparison",
         "stream_ids": stream_ids,
         # Estado de Big Buck Bunny (el que hace falta para arrancar) y de cada vídeo
         "source": source.state,
@@ -882,6 +893,20 @@ def start_rtc():
     started_at["rtc"] = time.time()
     stream_ids["rtc"] = int(started_at["rtc"] * 1000)
 
+def start_load():
+    """Rama de las pruebas de carga: lee UDP 5006 y publica en el relay externo con moq-cli (load.py)."""
+    kill_proc(processes.get("load_pipeline"))
+    trace.frame_log.reset("load")
+    config = load.state.config
+    if not config.relay_url:
+        logger.warning("Modo carga sin relay configurado: la rama de carga no arranca")
+        return
+    cmd = load.command(TSGATE, config, current_config.stream_audio, PROBE_S)
+    logger.info(f"Iniciando la rama de carga hacia {config.relay_url} (namespace {config.namespace})...")
+    launch("load_pipeline", cmd, "/tmp/ffmpeg_load.log", load.cli_env())
+    started_at["load"] = time.time()
+    stream_ids["load"] = int(started_at["load"] * 1000)
+
 class TraceQuery(BaseModel):
     """Frames que el dashboard acaba de pintar, identificados por la marca de tiempo quemada en ellos (ms)."""
     dash_stream: int = 0
@@ -936,22 +961,109 @@ def trace_frames(query: TraceQuery):
     return {"dash": dash, "moq": moq, "rtc": rtc}
 
 def start_all(restart_master: bool):
-    """Arranca los tres empaquetadores y, si hace falta, la fuente."""
+    """Arranca los empaquetadores del modo actual y, si hace falta, la fuente.
+
+    Modo comparación: DASH, MoQ y WebRTC. Modo carga (load.py): solo la rama de carga.
+    """
     # Detener los empaquetadores antes de tocar la fuente, para que no mezclen emisiones
     for name in PACKAGERS:
         kill_proc(processes.get(name))
+        processes[name] = None
     if restart_master:
         kill_proc(processes.get("master_source"))
         processes["master_source"] = None
         trace.frame_log.master_restarted()
-    start_dash()
-    start_moq()
-    start_rtc()
+    if load.state.active:
+        # El origen DASH, vacío: en modo carga nadie publica en él
+        origin.reset(current_config.seg_duration, 0)
+        start_load()
+    else:
+        start_dash()
+        start_moq()
+        start_rtc()
     if restart_master:
         # Las compuertas ya están escuchando cuando la fuente emite su primer frame: su primer PTS es
         # entonces el del frame 0, la referencia para pasar de número de frame a PTS.
         time.sleep(0.4)
         ensure_master_source()
+
+def load_view() -> dict:
+    """Estado de la rama de carga para su página (docs/load-testing.md)."""
+    return {
+        "active": load.state.active,
+        "config": load.state.config.model_dump(),
+        "running": alive("load_pipeline"),
+        "source_running": alive("master_source"),
+        "stream_id": stream_ids["load"],
+        "started_ms": int(started_at["load"] * 1000) if started_at["load"] else None,
+        "restarts": restarts["load"],
+        "anomalies": count_anomalies("load"),
+        "connect_version": load.CONNECT_VERSION,
+        "port": load.LOAD_PORT,
+        "cmaf_supported": load.cmaf_supported(),
+        "publisher": versions.installed.get("moq_cli"),
+        "stream": {"renditions": [r.model_dump() for r in current_config.renditions], "audio": current_config.stream_audio,
+                   "fps": current_config.fps, "gop_size": current_config.gop_size, "source": current_config.source},
+        "log": load.log_tail("/tmp/ffmpeg_load.log"),
+    }
+
+@app.get("/api/load")
+def get_load():
+    return load_view()
+
+@app.put("/api/load/config")
+def put_load_config(config: load.LoadConfig):
+    """Relay y namespace de la rama de carga. Con la rama en marcha, se relanza con ellos."""
+    with lifecycle:
+        load.state.config = config
+        load.state.save()
+        if load.state.active and desired_running:
+            start_load()
+    return load_view()
+
+@app.post("/api/load/start")
+def post_load_start(config: Optional[load.LoadConfig] = None):
+    """Pasa a modo carga: para DASH, MoQ y WebRTC y publica la emisión actual en el relay configurado.
+
+    La fuente maestra no se toca si ya emite (es la misma en los dos modos); si estaba parada, arranca con la
+    configuración guardada (start_pipeline, que también sondea la cámara y comprueba que el vídeo esté descargado).
+    """
+    running = campaigns.running()
+    if running or campaigns.preview_view():
+        raise HTTPException(status_code=409, detail="Hay una campaña de medida en marcha, en pausa o en vista previa: termínala antes de pasar a modo carga")
+    if not load.cmaf_supported():
+        raise HTTPException(status_code=409, detail="El moq-cli de la imagen no tiene «import fmp4 --cmaf»: hace falta el de main desde c19c723 (MOQ_CLI_FROM=git; docs/load-testing.md)")
+    config = config or load.state.config
+    if not config.relay_url:
+        raise HTTPException(status_code=422, detail="Falta el relay en el que publicar")
+    with lifecycle:
+        was_active = load.state.active
+        load.state.config = config
+        load.state.active = True
+        try:
+            start_pipeline()
+        except Exception:
+            load.state.active = was_active
+            raise
+        finally:
+            load.state.save()
+    logger.info(f"Modo carga: publicando en {config.relay_url}")
+    return load_view()
+
+@app.post("/api/load/stop")
+def post_load_stop():
+    """Sale del modo carga y para la emisión entera, fuente incluida. Las otras ramas vuelven con POST /api/start.
+
+    Fuera del modo carga no hace nada: no debe parar una emisión de comparación.
+    """
+    with lifecycle:
+        if not load.state.active:
+            return load_view()
+        load.state.active = False
+        load.state.save()
+        stop_pipeline()
+    logger.info("Modo carga terminado: emisión detenida")
+    return load_view()
 
 @app.get("/api/camera")
 def get_camera():
@@ -968,6 +1080,7 @@ def get_camera():
 @app.post("/api/start")
 def post_start(config: Optional[StreamConfig] = None):
     campaign_guard()
+    load_guard()
     return start_pipeline(config)
 
 def start_pipeline(config: Optional[StreamConfig] = None, restart_source: bool = False):
@@ -1041,12 +1154,14 @@ def stop_pipeline():
 @app.post("/api/config")
 def update_config(config: StreamConfig):
     campaign_guard()
+    load_guard()
     return start_pipeline(config)
 
 @app.post("/api/qoe/recordings")
 def start_qoe_recording(req: qoe.RecordingRequest):
     """Graba el flujo codificado (todas las calidades) durante la prueba y después lo indexa (ver qoe.py)."""
     campaign_guard()
+    load_guard()
     if not desired_running or not alive("master_source"):
         raise HTTPException(status_code=409, detail="La emisión no está en marcha")
     context = {
@@ -1265,6 +1380,7 @@ def reorder_campaign_queue(req: CampaignQueueOrder):
 @app.post("/api/campaigns-queue/resume")
 def resume_campaign_queue():
     """Reanuda la cola detenida por una pausa: arranca la primera si no hay ninguna activa."""
+    load_guard()
     campaigns.resume_queue()
     return campaigns.queue_view()
 
@@ -1283,6 +1399,8 @@ def control_campaign(cid: str, action: Literal["start", "pause", "enqueue", "deq
     """start (o reanudar), pause (restaura la red y la emisión, saca la campaña de la cola y la detiene si quedan
     otras; la prueba en curso se repetirá al reanudar), enqueue (al final de la cola; arranca ya si no hay ninguna activa) o dequeue (la saca de la cola)."""
     campaign_or_404(cid)
+    if action in ("start", "enqueue"):
+        load_guard()
     try:
         getattr(campaigns, action)(cid)
     except RuntimeError as e:
@@ -1304,6 +1422,7 @@ def repeat_campaign_run(cid: str, rid: str):
 def preview_campaign_run(cid: str, rid: str):
     """Aplica la red y la emisión de una prueba para verla en directo; no mide ni graba nada."""
     campaign_or_404(cid)
+    load_guard()
     try:
         return campaigns.start_preview(cid, rid)
     except KeyError:
@@ -1495,6 +1614,13 @@ def supervise():
                         logger.warning("Supervisor: la fuente maestra ha caído; se relanza todo el pipeline")
                         restarts["master"] += 1
                         start_all(restart_master=True)
+                    continue
+                if load.state.active:
+                    # Modo carga: solo la rama de carga. Sin relay configurado no se lanza (start_load no arranca nada)
+                    if load.state.config.relay_url and not alive("load_pipeline") and now - started_at["load"] > BACKOFF_S:
+                        logger.warning("Supervisor: rama de carga caída; se relanza")
+                        restarts["load"] += 1
+                        start_load()
                     continue
                 # DASH colgado: el proceso vive pero lleva varios segmentos sin publicar nada en el origen
                 dash_silence = max(10.0, 3 * current_config.seg_duration)

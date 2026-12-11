@@ -1,0 +1,69 @@
+# Load testing
+
+The load-testing branch publishes the testbed's stream to an **external MoQ relay**, so that relays from different implementations can be loaded and compared with the same source and the same player. It is driven from the **Load campaigns** page (`/load`). For now the page configures the relay and starts and stops the load source; subscribers, load generators and campaigns are not part of the tool yet.
+
+## Stream modes
+
+The orchestrator runs in one of two modes, shown as `mode` in `GET /api/status`:
+
+| Mode | Branches running | Started from |
+| :--- | :--- | :--- |
+| `comparison` | LL-DASH, MoQ (to the local relay) and WebRTC | Dashboard, `POST /api/start`, measurement campaigns |
+| `load` | Only the load branch, publishing to the configured external relay | Load campaigns page, `POST /api/load/start` |
+
+- **The master source is the same process with the same arguments in both modes.** Its `tee` always sends a copy to UDP 5006; outside load mode nobody listens and the kernel drops those datagrams. Only the packagers change with the mode, so the encoder delay measured in one mode holds for the other. The extra output still shares the encoder process (see [architecture.md](architecture.md#master-source)): measure the encoder delay with `POST /api/trace` to confirm it costs nothing.
+- **The modes exclude each other.** In load mode, the endpoints that would start the other branches (`POST /api/start`, `/api/config`, `/api/qoe/recordings`, starting, enqueuing or previewing a measurement campaign, resuming the campaign queue) return 409. Load mode does not start while a measurement campaign is running, paused or previewed.
+- **Load mode survives orchestrator restarts.** It is saved with its relay and namespace in `media/load-config.json`, and the supervisor relaunches the load branch if it dies, like any other packager (`restarts.load`).
+- **Stopping the load source** leaves load mode and stops the whole stream, source included. The other branches come back with **Start** on the dashboard (`POST /api/start`).
+- **The stream configuration** (source, ladder, GOP, audio) is the one set on the dashboard; change it there, outside load mode.
+
+## Publishing pipeline
+
+```
+master source ──tee──► UDP 5006 ──► tsgate.py 5006 load ──► FFmpeg -c copy (MPEG-TS → fragmented MP4)
+                                                              ──► moq import fmp4 --cmaf ──► external relay
+```
+
+```bash
+python3 -u tsgate.py 5006 load \
+  | ffmpeg -fflags nobuffer -analyzeduration 1000000 -i pipe:0 -map 0:v -map 0:a:0 -c copy \
+      -video_track_timescale 90000 -movflags +empty_moov+default_base_moof+separate_moof+frag_every_frame \
+      -flush_packets 1 -f mp4 pipe:1 \
+  | moq --connect '<relay URL>' --connect-version moq-transport-18 --broadcast '<namespace>' import fmp4 --cmaf
+```
+
+- **TS gate.** The same gate as the other branches (see [architecture.md](architecture.md#ts-gate)): it opens on an IDR, checks continuity and reports each frame's arrival and forwarding times to `trace.py` under the branch name `load`.
+- **Remux to fragmented MP4, without re-encoding.** `moq-cli` publishes CMAF only from fragmented MP4 (`import fmp4 --cmaf`); `import ts` always publishes the `legacy` container. One fragment per frame (`frag_every_frame`) and one `moof` per track (`separate_moof`), so each object carries one frame and none waits for its group to end. The video keeps the MPEG-TS 90 kHz timescale. The Opus audio, when `stream_audio` is on, is copied as is. Every rendition of the ladder is published.
+- **Publisher.** `moq-cli` with `import fmp4 --cmaf`, which publishes each fragment whole as a CMAF object, with the init segment in the catalog. It connects offering only MoQ Transport draft 18 (`--connect-version moq-transport-18`), so the relay cannot negotiate moq-lite. `--cmaf` exists in `moq-cli` from moq `main` at commit `c19c723` onwards (`MOQ_CLI_FROM=git`; see [deployment.md](deployment.md)); the published releases do not have it, and the page and `POST /api/load/start` refuse to start without it.
+- **Catalog.** What `moq-cli` writes: its hang catalog and an MSF catalog (`"version": "draft-01"`), both describing CMAF tracks.
+- **Network path.** The publisher connects from the orchestrator container through Docker's bridge and the host's NAT. It does **not** cross the testbed's router: the publisher → relay leg has no network emulation.
+
+## Relay and namespace
+
+- **Relay URL**: `https://host:port[/path]` for WebTransport or `moqt://host:port[/path]` for raw QUIC; the port is required. The path is whatever the relay expects, for example its authorization root. The relay's certificate must be valid for its name: the publisher does not skip verification.
+- **Namespace**: the broadcast path, fields separated by `/` (default `testbed/load.hang`). Over MoQ Transport each field is one element of the namespace tuple. The `.hang` extension tells `moq-cli` and `@moq/watch` which catalog format to use; without it `moq-cli` warns.
+- Saving a new relay or namespace while the load source is publishing restarts the load branch with them.
+
+## Page
+
+The **Load campaigns** page (`/load`, linked from the dashboard header) shows:
+
+- The relay and namespace, with **Save**, **Start load source** and **Stop**.
+- What is published: source, frame rate, GOP, renditions and audio of the current stream configuration, and the CMAF packaging.
+- The publisher: `moq-cli` version, MoQ version offered, input port, whether the master source runs, publishing since, automatic restarts and ingest anomalies.
+- The last lines of the branch's log (gate, FFmpeg and `moq-cli`), to see why it is not publishing.
+
+While load mode is on, the dashboard shows a notice and does not mount its players.
+
+## API
+
+| Method and path | Description |
+| :--- | :--- |
+| `GET /api/load` | Load-branch state: `active` (load mode), `config` (`relay_url`, `namespace`), `running`, `source_running`, `stream_id`, `started_ms`, `restarts`, `anomalies`, `connect_version`, `port`, `cmaf_supported`, `publisher` (moq-cli version), `stream` (renditions, audio, fps, GOP, source) and `log` (last lines) |
+| `PUT /api/load/config` | Saves `relay_url` and `namespace`; while publishing, restarts the load branch with them |
+| `POST /api/load/start` | Enters load mode (optional body: the configuration): stops the other packagers and publishes the current stream. Starts the master source if it was stopped, without restarting it if it runs. 409 with a measurement campaign running, paused or previewed, or without `moq-cli --cmaf`; 422 without a relay |
+| `POST /api/load/stop` | Leaves load mode and stops the whole stream, source included. Outside load mode it does nothing |
+
+## Declared differences
+
+What a result from the load branch must declare is listed in [limitations.md](limitations.md#load-testing-branch).

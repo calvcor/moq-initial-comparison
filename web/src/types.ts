@@ -147,6 +147,31 @@ export interface ServerStatus {
   camera?: CameraState;
   campaign?: CampaignBrief | null; // campaña en marcha (docs/campaigns.md)
   campaign_preview?: { campaign: string; run: string; started_ms: number } | null; // vista previa de una prueba (docs/campaigns.md)
+  // comparison: DASH, MoQ y WebRTC; load: solo la rama de las pruebas de carga (docs/load-testing.md)
+  mode?: 'comparison' | 'load';
+}
+
+// Rama de las pruebas de carga (GET /api/load; docs/load-testing.md)
+export interface LoadConfig {
+  relay_url: string; // moqt://host:puerto[/ruta] (QUIC) o https://host:puerto[/ruta] (WebTransport)
+  namespace: string;
+}
+
+export interface LoadState {
+  active: boolean; // modo carga
+  config: LoadConfig;
+  running: boolean; // proceso de la rama vivo
+  source_running: boolean;
+  stream_id: number;
+  started_ms: number | null;
+  restarts: number;
+  anomalies: number;
+  connect_version: string;
+  port: number;
+  cmaf_supported: boolean; // el moq-cli de la imagen tiene import fmp4 --cmaf
+  publisher: string | null; // versión de moq-cli
+  stream: { renditions: Rendition[]; audio: boolean; fps: number; gop_size: number; source: string };
+  log: string[];
 }
 
 // Cámara RTSP (GET /api/camera y /api/status): nunca incluye la URL, que puede llevar credenciales
