@@ -98,10 +98,18 @@ class LoadState:
 state = LoadState()
 
 
+# Fragmentos de 1 ms: FFmpeg cierra el de cada pista al llegar su siguiente frame, así que cada uno lleva un frame.
+# No frag_every_frame: con varias pistas (escalera o audio), el muxer MP4 de FFmpeg repite el tfdt de una pista en cada
+# keyframe ("Packet duration: -1500 ... pts has no value") y moq-cli corta la publicación ("fragment decode time ...
+# does not advance"). Medido con la escalera de tres calidades: con 1 ms ningún fragmento sale más tarde que con
+# frag_every_frame (con este, el de 1080p salía un frame tarde).
+FRAG_DURATION_US = 1000
+
+
 def command(tsgate: str, config: LoadConfig, audio: bool, probe_s: float) -> str:
     """Compuerta -> FFmpeg (MPEG-TS a MP4 fragmentado, sin recodificar) -> moq-cli (`import fmp4 --cmaf`).
 
-    Un fragmento por frame (frag_every_frame) y un moof por pista (separate_moof): moq-cli publica cada fragmento entero
+    Un fragmento por frame (FRAG_DURATION_US) y un moof por pista (separate_moof): moq-cli publica cada fragmento entero
     como un objeto CMAF, así que cada objeto lleva un frame, como en las otras ramas, y ninguno espera a que acabe su GOP.
     El vídeo conserva la base de tiempos del MPEG-TS (90 kHz). Todas las calidades de la escalera se publican.
     """
@@ -109,7 +117,7 @@ def command(tsgate: str, config: LoadConfig, audio: bool, probe_s: float) -> str
     remux = (
         f"ffmpeg -hide_banner -loglevel warning -fflags nobuffer -analyzeduration {int(probe_s * 1_000_000)} -i pipe:0 "
         f"{maps}-c copy -video_track_timescale 90000 "
-        f"-movflags +empty_moov+default_base_moof+separate_moof+frag_every_frame -flush_packets 1 -f mp4 pipe:1"
+        f"-movflags +empty_moov+default_base_moof+separate_moof -frag_duration {FRAG_DURATION_US} -flush_packets 1 -f mp4 pipe:1"
     )
     publisher = (
         f"moq --connect '{config.relay_url}' --connect-version {CONNECT_VERSION} "

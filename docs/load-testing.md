@@ -27,13 +27,13 @@ master source ──tee──► UDP 5006 ──► tsgate.py 5006 load ──�
 ```bash
 python3 -u tsgate.py 5006 load \
   | ffmpeg -fflags nobuffer -analyzeduration 1000000 -i pipe:0 -map 0:v -map 0:a:0 -c copy \
-      -video_track_timescale 90000 -movflags +empty_moov+default_base_moof+separate_moof+frag_every_frame \
+      -video_track_timescale 90000 -movflags +empty_moov+default_base_moof+separate_moof -frag_duration 1000 \
       -flush_packets 1 -f mp4 pipe:1 \
   | moq --connect '<relay URL>' --connect-version moq-transport-18 --broadcast '<namespace>' import fmp4 --cmaf
 ```
 
 - **TS gate.** The same gate as the other branches (see [architecture.md](architecture.md#ts-gate)): it opens on an IDR, checks continuity and reports each frame's arrival and forwarding times to `trace.py` under the branch name `load`.
-- **Remux to fragmented MP4, without re-encoding.** `moq-cli` publishes CMAF only from fragmented MP4 (`import fmp4 --cmaf`); `import ts` always publishes the `legacy` container. One fragment per frame (`frag_every_frame`) and one `moof` per track (`separate_moof`), so each object carries one frame and none waits for its group to end. The video keeps the MPEG-TS 90 kHz timescale. The Opus audio, when `stream_audio` is on, is copied as is. Every rendition of the ladder is published.
+- **Remux to fragmented MP4, without re-encoding.** `moq-cli` publishes CMAF only from fragmented MP4 (`import fmp4 --cmaf`); `import ts` always publishes the `legacy` container. One fragment per frame and one `moof` per track (`separate_moof`), so each object carries one frame and none waits for its group to end. Fragments are cut by duration (`-frag_duration 1000`, 1 ms: each track's fragment closes when its next frame arrives), not with `frag_every_frame`: with several tracks (the ladder or audio), FFmpeg's MP4 muxer then repeats a track's `tfdt` at every keyframe and `moq-cli` stops publishing. Measured with the three-rendition ladder, no fragment leaves later with 1 ms fragments than with `frag_every_frame`. The video keeps the MPEG-TS 90 kHz timescale. The Opus audio, when `stream_audio` is on, is copied as is. Every rendition of the ladder is published.
 - **Publisher.** `moq-cli` with `import fmp4 --cmaf`, which publishes each fragment whole as a CMAF object, with the init segment in the catalog. It connects offering only MoQ Transport draft 18 (`--connect-version moq-transport-18`), so the relay cannot negotiate moq-lite. `--cmaf` exists in `moq-cli` from moq `main` at commit `c19c723` onwards (`MOQ_CLI_FROM=git`; see [deployment.md](deployment.md)); the published releases do not have it, and the page and `POST /api/load/start` refuse to start without it.
 - **Catalog.** What `moq-cli` writes: its hang catalog and an MSF catalog (`"version": "draft-01"`), both describing CMAF tracks.
 - **Network path.** The publisher connects from the orchestrator container through Docker's bridge and the host's NAT. It does **not** cross the testbed's router: the publisher → relay leg has no network emulation.
