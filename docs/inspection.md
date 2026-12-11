@@ -21,12 +21,13 @@ master source ─UDP 5006─► TS gate ─► [FFmpeg] ─► moq-cli <version>
 ## The page
 
 - **Chain**: relay URL, namespace, moq-cli version (with its download state), input format and offered MoQ versions; Save, Start and Stop. A namespace ending in `.hang` makes moq-cli publish hang's catalog (`catalog.json`); ending in `.msf`, MSF's (`catalog`).
-- **Legs**: the source, the publisher session and each player session, each with its transport, offered and selected versions and the implementations both ends announce in SETUP (`MOQT_IMPLEMENTATION`).
-- **Players**: the embedded player and the addresses to give an external one.
-- **Sessions seen by the tap**, and for the selected one:
-  - connection: offered and selected versions, relay URL, page origin, the CONNECT and response headers, and errors;
+- **Players**: the embedded player, with checkboxes for the versions it offers (those its `@moq/net` supports; `moq-transport-23` is a partial port the library offers only when named), and the addresses to give an external one.
+- **Sessions** (left column, fixed while scrolling): the relay, the publisher session and each player session, each with its transport, the negotiated version, the offered ones and the implementations both ends announce in SETUP (`MOQT_IMPLEMENTATION`). The publisher is recognised by its address (the orchestrator's container), so it is labelled even when its version is not decoded. Closed sessions are folded away.
+- **The selected session** (right), in tabs:
   - control messages, in order, with direction (→ client to relay, ← relay to client), the stream they travel on (in draft 18 each request has its own bidirectional stream and its reply comes back on it), the track they refer to and a summary; a click shows every field and the bytes in hex;
-  - tracks → groups → objects: Group ID, subgroup, Object ID and the delta that travels on the wire, size, the object's time when the track declares `ID_TIMESCALE`, whether it came in a subgroup, a FETCH or a datagram, and its properties; for decoded objects, the CMAF box tree (moof, mfhd, tfhd, tfdt, trun with its samples and keyframe flag, mdat) or the catalog JSON (inflated when the track declares compression, with patches applied).
+  - tracks and objects, in adjacent columns: the track's groups, the objects of the chosen group (Object ID, the delta that travels on the wire, size, subgroup, FETCH or datagram) and the chosen object's detail (its time when the track declares `ID_TIMESCALE`, its properties and, when its content was kept, the CMAF box tree or the catalog JSON);
+  - connection: offered and selected versions, relay URL, page origin, client address, bytes each way and the CONNECT and response headers.
+- When the negotiated version is not decoded (moq-lite, other drafts), the session says so: its messages appear as `UNKNOWN` with their size and bytes, and no tracks or objects are shown. A publisher that offers all its versions to a moq-dev relay gets moq-lite; offer only `moq-transport-18` to see everything.
 - **Publisher: command and log**, and what the chosen moq-cli supports.
 
 ## What is kept

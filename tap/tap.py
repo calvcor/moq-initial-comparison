@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 from aioquic.asyncio import connect, serve
 from aioquic.asyncio.protocol import QuicConnectionProtocol
 from aioquic.h3.connection import H3_ALPN, H3Connection
-from aioquic.h3.events import (DatagramReceived, H3Event, HeadersReceived, ResetReceived, StopReceived,
+from aioquic.h3.events import (DataReceived, DatagramReceived, H3Event, HeadersReceived, ResetReceived, StopReceived,
                                WebTransportStreamDataReceived)
 from aioquic.quic.configuration import QuicConfiguration
 from aioquic.quic.connection import stream_is_unidirectional
@@ -89,6 +89,7 @@ class Session:
     down_to_up: dict = field(default_factory=dict)
     up_to_down: dict = field(default_factory=dict)
     closed: bool = False
+    peer: Optional[str] = None  # IP del cliente
     raw: bool = False  # MoQ sobre QUIC directo (moqt://), sin WebTransport
     ready: bool = False  # en QUIC directo, hasta conectar con el relay se guarda lo que manda el cliente
     pending: list = field(default_factory=list)
@@ -115,11 +116,19 @@ class Tap:
         self._next_id = 1
         self.verify_upstream = os.environ.get("TAP_UPSTREAM_INSECURE") != "1"
 
-    def new_session(self, path: str) -> Session:
-        s = Session(id=self._next_id, path=path)
+    def new_session(self, path: str, peer: Optional[str] = None) -> Session:
+        s = Session(id=self._next_id, path=path, peer=peer)
         self._next_id += 1
         self.sessions[s.id] = s
         return s
+
+
+def peer_ip(proto: QuicConnectionProtocol) -> Optional[str]:
+    try:
+        addr = proto._quic._network_paths[0].addr[0]
+        return addr[7:] if addr.startswith("::ffff:") else addr
+    except Exception:
+        return None
 
 
 class DownProtocol(QuicConnectionProtocol):
@@ -137,7 +146,7 @@ class DownProtocol(QuicConnectionProtocol):
         if isinstance(event, ProtocolNegotiated) and event.alpn_protocol in H3_ALPN:
             self.h3 = TapH3(self._quic, enable_webtransport=True)
         elif isinstance(event, ProtocolNegotiated) and event.alpn_protocol:
-            s = self.raw = self.tap.new_session("")
+            s = self.raw = self.tap.new_session("", peer_ip(self))
             s.raw = True
             s.down = Leg(protocol=self)
             self.sessions[-1] = s
@@ -149,6 +158,8 @@ class DownProtocol(QuicConnectionProtocol):
         elif isinstance(event, ConnectionTerminated):
             for s in list(self.sessions.values()):
                 close_session(self.tap, s, "cliente", event.error_code, event.reason_phrase)
+        elif isinstance(event, StreamReset) and event.stream_id in self.sessions:
+            close_session(self.tap, self.sessions.pop(event.stream_id), "cliente", event.error_code, "reset")
         elif isinstance(event, (StreamReset, StopSendingReceived)):
             forward_reset(self.tap, self, event)
         if self.h3 is not None:
@@ -163,6 +174,11 @@ class DownProtocol(QuicConnectionProtocol):
             else:
                 self.h3.send_headers(event.stream_id, [(b":status", b"404")], end_stream=True)
                 self.transmit()
+        elif isinstance(event, DataReceived) and event.stream_id in self.sessions:
+            # El stream del CONNECT: cápsulas (CLOSE_WEBTRANSPORT_SESSION...) y su fin, que cierra la sesión aunque la
+            # conexión QUIC siga abierta (el navegador la reutiliza)
+            if event.stream_ended:
+                close_session(self.tap, self.sessions.pop(event.stream_id), "cliente", 0, "session closed")
         elif isinstance(event, WebTransportStreamDataReceived):
             s = self.sessions.get(event.session_id)
             if s:
@@ -272,6 +288,8 @@ class UpProtocol(QuicConnectionProtocol):
         if isinstance(event, HeadersReceived) and s and event.stream_id == s.up.session_id:
             if not self.response.done():
                 self.response.set_result(event.headers)
+        elif isinstance(event, DataReceived) and s and event.stream_id == s.up.session_id and event.stream_ended:
+            close_session(self.tap, s, "relay", 0, "session closed")
         elif isinstance(event, WebTransportStreamDataReceived) and s:
             relay_stream(self.tap, s, "up", event.stream_id, event.data, event.stream_ended)
         elif isinstance(event, DatagramReceived) and s and s.down.h3:
@@ -288,7 +306,7 @@ async def open_session(tap: Tap, down: DownProtocol, stream_id: int, headers) ->
     """CONNECT de un cliente: abre la misma sesión con el relay y le devuelve su respuesta."""
     request = dict(headers)
     path = request.get(b":path", b"/").decode()
-    s = tap.new_session(path)
+    s = tap.new_session(path, peer_ip(down))
     s.down = Leg(protocol=down, h3=down.h3, session_id=stream_id)
     down.sessions[stream_id] = s
     tap.observer.session(s, "connect", {"headers": header_list(headers)})

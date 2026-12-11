@@ -36,8 +36,15 @@ export function useJson<T>(url: string | null, ms = POLL_MS): T | null {
 const fmtBytes = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${(n / 1e3).toFixed(1)} kB` : `${n} B`);
 const fmtMs = (ms: number) => `${(ms / 1000).toFixed(3)} s`;
 
-export const roleLabel = (role: TapSession['role']) =>
-  role === 'publisher' ? t('Publicador', 'Publisher') : role === 'subscriber' ? t('Reproductor', 'Player') : t('Sin rol aún', 'No role yet');
+// Sin mensajes decodificados (moq-lite, otro draft) no se sabe si un cliente publica o reproduce
+export const roleLabel = (role: TapSession['role'], decoded = true) =>
+  role === 'publisher'
+    ? t('Publicador', 'Publisher')
+    : role === 'subscriber'
+      ? t('Reproductor', 'Player')
+      : decoded
+        ? t('Sin rol aún', 'No role yet')
+        : t('Cliente', 'Client');
 
 // La implementación que se anuncia en SETUP (opción MOQT_IMPLEMENTATION), si la manda
 export function implementation(messages: TapMessage[] | null, dir: 'down' | 'up'): string | null {
@@ -47,87 +54,12 @@ export function implementation(messages: TapMessage[] | null, dir: 'down' | 'up'
   return impl ? String(impl.value) : null;
 }
 
-// --- Sesiones ---
-
-export const SessionList: React.FC<{
-  sessions: TapSession[] | null;
-  selected: number | null;
-  onSelect: (id: number) => void;
-  onForget: () => void;
-}> = ({ sessions, selected, onSelect, onForget }) => (
-  <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-3">
-    <div className="flex items-center gap-3">
-      <h3 className="text-sm font-semibold text-white">{t('Sesiones vistas por el tap', 'Sessions seen by the tap')}</h3>
-      <button onClick={onForget} className="ml-auto text-[11px] text-slate-400 hover:text-white">
-        {t('Olvidar las cerradas', 'Forget closed ones')}
-      </button>
-    </div>
-    <p className="text-[11px] text-slate-500">
-      {t(
-        'Cada cliente que se conecta al tap (el publicador, el reproductor embebido o uno externo apuntado al tap) abre una sesión, que el tap replica con el relay. Un cliente conectado directamente al relay no pasa por aquí.',
-        'Each client that connects to the tap (the publisher, the embedded player or an external one pointed at the tap) opens a session, which the tap replicates with the relay. A client connected straight to the relay does not show up here.',
-      )}
-    </p>
-    {!sessions?.length ? (
-      <p className="text-xs text-slate-500">{t('Ninguna todavía.', 'None yet.')}</p>
-    ) : (
-      <div className="overflow-x-auto">
-        <table className="w-full text-xs">
-          <thead className="text-slate-500 text-left">
-            <tr>
-              <th className="py-1 pr-3">#</th>
-              <th className="pr-3">{t('Rol', 'Role')}</th>
-              <th className="pr-3">{t('Transporte', 'Transport')}</th>
-              <th className="pr-3">{t('Versiones ofrecidas', 'Offered versions')}</th>
-              <th className="pr-3">{t('Elegida', 'Selected')}</th>
-              <th className="pr-3">{t('Ruta', 'Path')}</th>
-              <th className="pr-3">{t('Mensajes', 'Messages')}</th>
-              <th className="pr-3">{t('Bytes →relay / ←relay', 'Bytes →relay / ←relay')}</th>
-              <th className="pr-3">{t('Estado', 'State')}</th>
-            </tr>
-          </thead>
-          <tbody className="font-mono">
-            {sessions.map((s) => (
-              <tr
-                key={s.id}
-                onClick={() => onSelect(s.id)}
-                className={`cursor-pointer border-t border-slate-800 ${selected === s.id ? 'bg-indigo-950/60' : 'hover:bg-slate-800/50'}`}
-              >
-                <td className="py-1 pr-3">{s.id}</td>
-                <td className="pr-3 font-sans">{roleLabel(s.role)}</td>
-                <td className="pr-3">{s.transport === 'quic' ? 'QUIC (moqt://)' : 'WebTransport'}</td>
-                <td className="pr-3">{s.offered ?? '--'}</td>
-                <td className="pr-3 text-emerald-300">{s.protocol ?? (s.status && s.status !== '200' ? `HTTP ${s.status}` : '--')}</td>
-                <td className="pr-3">{s.path || '--'}</td>
-                <td className="pr-3">{s.messages}</td>
-                <td className="pr-3">
-                  {fmtBytes(s.bytes.down)} / {fmtBytes(s.bytes.up)}
-                </td>
-                <td className="pr-3 font-sans">
-                  {s.closed ? (
-                    <span className="text-slate-400">
-                      {t('cerrada por', 'closed by')} {s.closed.by === 'cliente' ? t('el cliente', 'the client') : s.closed.by === 'relay' ? 'relay' : 'tap'}
-                      {s.closed.reason ? ` (${s.closed.reason})` : ''}
-                    </span>
-                  ) : (
-                    <span className="text-emerald-400">{t('abierta', 'open')}</span>
-                  )}
-                  {s.errors.length > 0 && <span className="ml-2 text-amber-400" title={s.errors.join('\n')}>⚠ {s.errors.length}</span>}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    )}
-  </section>
-);
-
-// --- Detalle de una sesión: conexión, mensajes y pistas ---
+// --- Detalle de una sesión: conexión, mensajes y pistas, en pestañas ---
 
 export const SessionDetail: React.FC<{ id: number }> = ({ id }) => {
   const detail = useJson<TapSessionDetail>(`/api/inspect/tap/sessions/${id}`);
   const [messages, setMessages] = useState<TapMessage[]>([]);
+  const [tab, setTab] = useState<'messages' | 'tracks' | 'connection'>('messages');
   useEffect(() => {
     setMessages([]);
     let alive = true;
@@ -153,54 +85,85 @@ export const SessionDetail: React.FC<{ id: number }> = ({ id }) => {
     };
   }, [id]);
 
-  if (!detail) return null;
+  if (!detail) return <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 text-xs text-slate-500">{t('Cargando...', 'Loading...')}</div>;
   const errors = detail.events.filter((e) => e.event === 'error');
+  const tabs: Array<[typeof tab, string]> = [
+    ['messages', `${t('Mensajes de control', 'Control messages')} (${messages.length})`],
+    ['tracks', `${t('Pistas y objetos', 'Tracks and objects')} (${detail.tracks.length})`],
+    ['connection', t('Conexión', 'Connection')],
+  ];
   return (
-    <>
-      <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-3 text-xs">
+    <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-3 text-xs min-w-0">
+      <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-sm font-semibold text-white">
-          {t('Sesión', 'Session')} {detail.id} · {roleLabel(detail.role)}
+          {t('Sesión', 'Session')} {detail.id} · {roleLabel(detail.role, detail.decoded)}
         </h3>
-        <div className="grid gap-x-6 gap-y-1 md:grid-cols-2">
-          <KV k={t('Cliente (SETUP)', 'Client (SETUP)')} v={implementation(messages, 'down') ?? '--'} />
-          <KV k={t('Relay (SETUP)', 'Relay (SETUP)')} v={implementation(messages, 'up') ?? '--'} />
-          <KV k={t('Versiones que ofrece el cliente', 'Versions the client offers')} v={detail.offered ?? '--'} />
-          <KV k={t('Versión elegida', 'Selected version')} v={detail.protocol ?? '--'} />
-          <KV k={t('Relay', 'Relay')} v={detail.upstream_url ?? '--'} />
-          <KV k={t('Origen de la página', 'Page origin')} v={detail.origin ?? '--'} />
+        <span className="rounded bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 font-mono font-semibold text-emerald-300">{detail.protocol ?? '?'}</span>
+        <span className="text-slate-500">{detail.transport === 'quic' ? 'QUIC' : 'WebTransport'}</span>
+        {detail.closed && <span className="text-slate-500">· {t('cerrada', 'closed')}</span>}
+      </div>
+      {!detail.decoded && (
+        <div className="px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-950/30 text-amber-200">
+          {t(
+            `Se negoció ${detail.protocol ?? 'una versión desconocida'}, que el tap no decodifica (solo MoQ Transport draft 18): los mensajes salen como UNKNOWN, solo con su tamaño y sus bytes, y no se ven pistas ni objetos. Para verlo todo, haz que este cliente ofrezca solo moq-transport-18 (en el publicador, «Versiones que ofrece el publicador»; en el embebido, «Solo draft 18»).`,
+            `${detail.protocol ?? 'An unknown version'} was negotiated, which the tap does not decode (only MoQ Transport draft 18): messages show as UNKNOWN, with only their size and bytes, and no tracks or objects. To see everything, make this client offer only moq-transport-18 (for the publisher, “Versions the publisher offers”; for the embedded player, “Draft 18 only”).`,
+          )}
         </div>
-        {detail.transport === 'quic' && (
-          <p className="text-[11px] text-slate-500">
-            {t(
-              'QUIC directo: la versión es el ALPN y, como el tap tiene que contestar al cliente antes de hablar con el relay, la elige el tap (la primera que ofrece el cliente). Con WebTransport la elige el relay.',
-              'Raw QUIC: the version is the ALPN and, as the tap must answer the client before talking to the relay, the tap picks it (the client’s first offer). With WebTransport the relay picks it.',
-            )}
-          </p>
-        )}
-        {errors.map((e, i) => (
-          <div key={i} className="px-3 py-2 rounded-lg border border-rose-500/40 bg-rose-950/40 text-rose-200 font-mono">
-            {String(e.reason)}
-          </div>
+      )}
+      {errors.map((e, i) => (
+        <div key={i} className="px-3 py-2 rounded-lg border border-rose-500/40 bg-rose-950/40 text-rose-200 font-mono">
+          {String(e.reason)}
+        </div>
+      ))}
+      <div className="flex gap-1 border-b border-slate-800">
+        {tabs.map(([key, label]) => (
+          <button
+            key={key}
+            onClick={() => setTab(key)}
+            className={`px-3 py-1.5 -mb-px border-b-2 ${tab === key ? 'border-indigo-500 text-white' : 'border-transparent text-slate-400 hover:text-slate-200'}`}
+          >
+            {label}
+          </button>
         ))}
-        {detail.errors.map((e, i) => (
-          <div key={`d${i}`} className="px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-950/30 text-amber-200 font-mono">
-            {t('Decodificador', 'Decoder')}: {e}
+      </div>
+      {tab === 'messages' && <MessageList messages={messages} started={detail.started_ms} />}
+      {tab === 'tracks' && <TrackExplorer sessionId={id} tracks={detail.tracks} />}
+      {tab === 'connection' && (
+        <div className="space-y-3">
+          <div className="grid gap-x-6 gap-y-1 md:grid-cols-2">
+            <KV k={t('Cliente (SETUP)', 'Client (SETUP)')} v={implementation(messages, 'down') ?? '--'} />
+            <KV k={t('Relay (SETUP)', 'Relay (SETUP)')} v={implementation(messages, 'up') ?? '--'} />
+            <KV k={t('Versiones que ofrece el cliente', 'Versions the client offers')} v={detail.offered ?? '--'} />
+            <KV k={t('Versión elegida', 'Selected version')} v={detail.protocol ?? '--'} />
+            <KV k={t('Relay', 'Relay')} v={detail.upstream_url ?? '--'} />
+            <KV k={t('Origen de la página', 'Page origin')} v={detail.origin ?? '--'} />
+            <KV k={t('Dirección del cliente', 'Client address')} v={detail.peer ?? '--'} />
+            <KV k={t('Bytes →relay / ←relay', 'Bytes →relay / ←relay')} v={`${fmtBytes(detail.bytes.down)} / ${fmtBytes(detail.bytes.up)}`} />
           </div>
-        ))}
-        <details>
-          <summary className="cursor-pointer text-slate-400">{t('Eventos de la conexión (cabeceras del CONNECT y de la respuesta)', 'Connection events (CONNECT and response headers)')}</summary>
+          {detail.transport === 'quic' && (
+            <p className="text-[11px] text-slate-500">
+              {t(
+                'QUIC directo: la versión es el ALPN y, como el tap tiene que contestar al cliente antes de hablar con el relay, la elige el tap (la primera que ofrece el cliente). Con WebTransport la elige el relay.',
+                'Raw QUIC: the version is the ALPN and, as the tap must answer the client before talking to the relay, the tap picks it (the client’s first offer). With WebTransport the relay picks it.',
+              )}
+            </p>
+          )}
+          {detail.errors.map((e, i) => (
+            <div key={`d${i}`} className="px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-950/30 text-amber-200 font-mono">
+              {t('Decodificador', 'Decoder')}: {e}
+            </div>
+          ))}
+          <div className="text-slate-400">{t('Eventos de la conexión (cabeceras del CONNECT y de la respuesta)', 'Connection events (CONNECT and response headers)')}</div>
           <JsonTree value={detail.events} depth={1} />
-        </details>
-      </section>
-      <MessageList messages={messages} started={detail.started_ms} />
-      <TrackExplorer sessionId={id} tracks={detail.tracks} />
-    </>
+        </div>
+      )}
+    </section>
   );
 };
 
 const KV: React.FC<{ k: string; v: string }> = ({ k, v }) => (
   <div className="flex gap-2">
-    <span className="text-slate-400 min-w-[13rem]">{k}</span>
+    <span className="text-slate-400 min-w-[9rem] shrink-0">{k}</span>
     <span className="font-mono text-slate-200 break-all">{v}</span>
   </div>
 );
@@ -225,15 +188,14 @@ function summary(m: TapMessage): string {
 const MessageList: React.FC<{ messages: TapMessage[]; started: number }> = ({ messages, started }) => {
   const [open, setOpen] = useState<number | null>(null);
   return (
-    <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-3">
-      <h3 className="text-sm font-semibold text-white">{t('Mensajes de control', 'Control messages')}</h3>
+    <div className="space-y-3">
       <p className="text-[11px] text-slate-500">
         {t(
           '→ va del cliente al relay; ← del relay al cliente. En draft 18 cada petición (SUBSCRIBE, FETCH...) va por su propio stream bidireccional y la respuesta vuelve por él: la columna Stream los empareja. Pulsa un mensaje para ver sus campos y sus bytes.',
           '→ goes from the client to the relay; ← from the relay to the client. In draft 18 each request (SUBSCRIBE, FETCH...) has its own bidirectional stream and the reply comes back on it: the Stream column pairs them. Click a message to see its fields and bytes.',
         )}
       </p>
-      <div className="max-h-[32rem] overflow-auto">
+      <div className="max-h-[65vh] overflow-auto">
         <table className="w-full text-xs">
           <thead className="text-slate-500 text-left sticky top-0 bg-slate-900">
             <tr>
@@ -279,7 +241,7 @@ const MessageList: React.FC<{ messages: TapMessage[]; started: number }> = ({ me
           </tbody>
         </table>
       </div>
-    </section>
+    </div>
   );
 };
 
@@ -302,12 +264,11 @@ const TrackExplorer: React.FC<{ sessionId: number; tracks: TapTrack[] }> = ({ se
   };
 
   return (
-    <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-4">
-      <h3 className="text-sm font-semibold text-white">{t('Pistas, grupos y objetos', 'Tracks, groups and objects')}</h3>
+    <div className="space-y-3">
       <p className="text-[11px] text-slate-500">
         {t(
-          'Las cabeceras de todos los objetos (hasta 5000 por pista). El contenido (las cajas CMAF o el catálogo) solo se guarda del primer grupo de cada pista y de los que se pidan con «Capturar el siguiente grupo».',
-          'The headers of every object (up to 5000 per track). The content (CMAF boxes or the catalog) is only kept for each track’s first group and for those requested with “Capture next group”.',
+          'Elige una pista, después un grupo y después un objeto: cada columna se rellena con lo que eliges en la de su izquierda. Se guardan las cabeceras de todos los objetos (hasta 5000 por pista); el contenido (las cajas CMAF o el catálogo), solo del primer grupo de cada pista y de los que se pidan con «Capturar el siguiente grupo» (●).',
+          'Pick a track, then a group, then an object: each column fills with what you pick in the one to its left. The headers of every object are kept (up to 5000 per track); the content (CMAF boxes or the catalog), only for each track’s first group and those requested with “Capture next group” (●).',
         )}
       </p>
       <div className="flex flex-wrap gap-2">
@@ -319,31 +280,19 @@ const TrackExplorer: React.FC<{ sessionId: number; tracks: TapTrack[] }> = ({ se
               setGroup(null);
               setObject(null);
             }}
-            className={`px-3 py-2 rounded-lg border text-left text-xs ${String(tr.alias) === alias ? 'border-indigo-500 bg-indigo-950/60' : 'border-slate-700 hover:border-slate-500'}`}
+            className={`px-3 py-2 rounded-lg border text-left ${String(tr.alias) === alias ? 'border-indigo-500 bg-indigo-950/60' : 'border-slate-700 hover:border-slate-500'}`}
           >
             <div className="font-mono text-slate-100">{tr.name ?? '?'}</div>
             <div className="text-[11px] text-slate-500 font-mono">
-              {tr.namespace ?? ''} · alias {String(tr.alias)} · {tr.objects} obj
-              {tr.id_timescale ? ` · ID_TIMESCALE ${tr.id_timescale}` : ''}
+              alias {String(tr.alias)} · {tr.objects} obj{tr.id_timescale ? ` · ID_TIMESCALE ${tr.id_timescale}` : ''}
             </div>
           </button>
         ))}
-        {!tracks.length && <p className="text-xs text-slate-500">{t('Sin objetos todavía.', 'No objects yet.')}</p>}
+        {!tracks.length && <p className="text-slate-500">{t('Sin objetos todavía.', 'No objects yet.')}</p>}
       </div>
 
       {track && (
-        <div className="space-y-2">
-          <div className="flex items-center gap-3">
-            <h4 className="text-xs font-semibold text-slate-200">{t('Grupos', 'Groups')}</h4>
-            <button
-              onClick={captureNext}
-              disabled={track.capture_next}
-              className="ml-auto flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 text-xs text-slate-200 hover:border-indigo-500 disabled:opacity-40"
-            >
-              <Camera className="w-3.5 h-3.5" />
-              {track.capture_next ? t('Esperando al siguiente grupo...', 'Waiting for the next group...') : t('Capturar el siguiente grupo', 'Capture next group')}
-            </button>
-          </div>
+        <>
           {track.id_timescale ? (
             <p className="text-[11px] text-slate-500">
               {t(
@@ -352,83 +301,108 @@ const TrackExplorer: React.FC<{ sessionId: number; tracks: TapTrack[] }> = ({ se
               )}
             </p>
           ) : null}
-          <div className="max-h-64 overflow-auto">
-            <table className="w-full text-xs font-mono">
-              <thead className="text-slate-500 text-left font-sans sticky top-0 bg-slate-900">
-                <tr>
-                  <th className="py-1 pr-3">{t('Grupo', 'Group')}</th>
-                  <th className="pr-3">{t('Objetos', 'Objects')}</th>
-                  <th className="pr-3">Bytes</th>
-                  <th className="pr-3">{t('Object IDs', 'Object IDs')}</th>
-                  <th className="pr-3">{t('Contenido', 'Content')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {[...track.groups].reverse().map((g) => (
-                  <tr
-                    key={g.group}
-                    onClick={() => {
-                      setGroup(g.group);
-                      setObject(null);
-                    }}
-                    className={`cursor-pointer border-t border-slate-800 ${group === g.group ? 'bg-indigo-950/60' : 'hover:bg-slate-800/50'}`}
-                  >
-                    <td className="py-1 pr-3">{g.group}</td>
-                    <td className="pr-3">{g.objects}</td>
-                    <td className="pr-3">{fmtBytes(g.bytes)}</td>
-                    <td className="pr-3">
-                      {g.first_object} … {g.last_object}
-                    </td>
-                    <td className="pr-3 font-sans">{g.captured ? <span className="text-emerald-400">{t('decodificado', 'decoded')}</span> : <span className="text-slate-500">{t('solo cabeceras', 'headers only')}</span>}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
+          <div className="grid gap-3 xl:grid-cols-[minmax(0,15rem)_minmax(0,21rem)_minmax(0,1fr)] items-start">
+            <div className="rounded-lg border border-slate-800 min-w-0">
+              <div className="flex items-center gap-2 px-2 py-1.5 border-b border-slate-800">
+                <span className="font-semibold text-slate-200">{t('Grupos', 'Groups')}</span>
+                <button
+                  onClick={captureNext}
+                  disabled={track.capture_next}
+                  title={t('Guarda y decodifica el contenido del siguiente grupo que llegue', 'Keeps and decodes the content of the next group to arrive')}
+                  className="ml-auto flex items-center gap-1 px-2 py-1 rounded border border-slate-700 text-[11px] text-slate-200 hover:border-indigo-500 disabled:opacity-40"
+                >
+                  <Camera className="w-3 h-3" />
+                  {track.capture_next ? t('Esperando...', 'Waiting...') : t('Capturar el siguiente', 'Capture next')}
+                </button>
+              </div>
+              <div className="max-h-[60vh] overflow-auto">
+                <table className="w-full font-mono">
+                  <thead className="text-slate-500 text-left font-sans sticky top-0 bg-slate-900">
+                    <tr>
+                      <th className="py-1 px-2">{t('Grupo', 'Group')}</th>
+                      <th className="pr-2">obj</th>
+                      <th className="pr-2">IDs</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[...track.groups].sort((a, b) => b.group - a.group).map((g) => (
+                      <tr
+                        key={g.group}
+                        onClick={() => {
+                          setGroup(g.group);
+                          setObject(null);
+                        }}
+                        title={`${fmtBytes(g.bytes)}`}
+                        className={`cursor-pointer border-t border-slate-800 ${group === g.group ? 'bg-indigo-950/60' : 'hover:bg-slate-800/50'}`}
+                      >
+                        <td className="py-0.5 px-2">
+                          {g.group} {g.captured ? <span className="text-emerald-400">●</span> : null}
+                        </td>
+                        <td className="pr-2">{g.objects}</td>
+                        <td className="pr-2 text-slate-400">
+                          {g.first_object}…{g.last_object}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
 
-      {objects && (
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-          <div className="max-h-[36rem] overflow-auto">
-            <table className="w-full text-xs font-mono">
-              <thead className="text-slate-500 text-left font-sans sticky top-0 bg-slate-900">
-                <tr>
-                  <th className="py-1 pr-2">Object ID</th>
-                  <th className="pr-2" title={t('Lo que va en el cable. En un subgrupo, el ID menos el anterior, menos 1 (el primero, el ID); en un FETCH, el ID o la diferencia, sin restar 1', 'What goes on the wire. In a subgroup, the ID minus the previous one, minus 1 (the first, the ID itself); in a FETCH, the ID or the difference, without the minus 1')}>
-                    delta
-                  </th>
-                  <th className="pr-2">{t('Subgr.', 'Subgr.')}</th>
-                  <th className="pr-2">{t('Tamaño', 'Size')}</th>
-                  <th className="pr-2">{t('Instante', 'Time')}</th>
-                  <th className="pr-2">{t('Vía', 'Via')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {objects.map((o) => (
-                  <tr
-                    key={o.seq}
-                    onClick={() => setObject(o.seq)}
-                    className={`cursor-pointer border-t border-slate-800 ${object === o.seq ? 'bg-indigo-950/60' : 'hover:bg-slate-800/50'}`}
-                  >
-                    <td className="py-0.5 pr-2">{o.object_id ?? '--'}</td>
-                    <td className="pr-2 text-slate-400">{o.id_delta ?? '--'}</td>
-                    <td className="pr-2 text-slate-400">{o.subgroup ?? '--'}</td>
-                    <td className="pr-2">{o.size !== null ? fmtBytes(o.size) : '--'}</td>
-                    <td className="pr-2 text-slate-400">{o.timestamp_s !== null ? `${o.timestamp_s.toFixed(3)} s` : '--'}</td>
-                    <td className="pr-2 font-sans text-slate-400">
-                      {o.fetch ? 'FETCH' : o.datagram ? 'datagram' : 'subgroup'}
-                      {o.decoded ? ' ●' : ''}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="rounded-lg border border-slate-800 min-w-0">
+              <div className="px-2 py-1.5 border-b border-slate-800 font-semibold text-slate-200">
+                {t('Objetos', 'Objects')} {group !== null ? `· ${t('grupo', 'group')} ${group}` : ''}
+              </div>
+              {group === null ? (
+                <p className="p-2 text-slate-500">{t('Elige un grupo.', 'Pick a group.')}</p>
+              ) : (
+                <div className="max-h-[60vh] overflow-auto">
+                  <table className="w-full font-mono">
+                    <thead className="text-slate-500 text-left font-sans sticky top-0 bg-slate-900">
+                      <tr>
+                        <th className="py-1 px-2">ID</th>
+                        <th
+                          className="pr-2"
+                          title={t(
+                            'Lo que va en el cable. En un subgrupo, el ID menos el anterior, menos 1 (el primero, el ID); en un FETCH, el ID o la diferencia, sin restar 1',
+                            'What goes on the wire. In a subgroup, the ID minus the previous one, minus 1 (the first, the ID itself); in a FETCH, the ID or the difference, without the minus 1',
+                          )}
+                        >
+                          delta
+                        </th>
+                        <th className="pr-2">{t('Tamaño', 'Size')}</th>
+                        <th className="pr-2">{t('Vía', 'Via')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(objects ?? []).map((o) => (
+                        <tr
+                          key={o.seq}
+                          onClick={() => setObject(o.seq)}
+                          title={o.timestamp_s !== null ? `${o.timestamp_s.toFixed(3)} s` : undefined}
+                          className={`cursor-pointer border-t border-slate-800 ${object === o.seq ? 'bg-indigo-950/60' : 'hover:bg-slate-800/50'}`}
+                        >
+                          <td className="py-0.5 px-2">
+                            {o.object_id ?? '--'} {o.decoded ? <span className="text-emerald-400">●</span> : null}
+                          </td>
+                          <td className="pr-2 text-slate-400">{o.id_delta ?? '--'}</td>
+                          <td className="pr-2">{o.size !== null ? fmtBytes(o.size) : '--'}</td>
+                          <td className="pr-2 font-sans text-slate-400">{o.fetch ? 'FETCH' : o.datagram ? 'datagram' : 'subgroup'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-lg border border-slate-800 min-w-0 p-3">
+              {selected ? <ObjectDetail o={selected} /> : <p className="text-slate-500">{t('Elige un objeto.', 'Pick an object.')}</p>}
+            </div>
           </div>
-          <div className="min-w-0">{selected ? <ObjectDetail o={selected} /> : <p className="text-xs text-slate-500">{t('Elige un objeto.', 'Pick an object.')}</p>}</div>
-        </div>
+        </>
       )}
-    </section>
+    </div>
   );
 };
 
@@ -438,6 +412,8 @@ const ObjectDetail: React.FC<{ o: TapObject }> = ({ o }) => {
     <div className="space-y-3 text-xs">
       <div className="grid gap-y-1">
         <KV k={t('Grupo / objeto', 'Group / object')} v={`${o.group} / ${o.object_id}`} />
+        <KV k={t('Instante (ID_TIMESCALE)', 'Time (ID_TIMESCALE)')} v={o.timestamp_s !== null ? `${o.timestamp_s.toFixed(3)} s` : '--'} />
+        <KV k={t('Delta en el cable / tamaño', 'Wire delta / size')} v={`${o.id_delta ?? '--'} / ${o.size ?? '--'} B`} />
         <KV k={t('Estado', 'Status')} v={o.status === null || o.status === undefined ? '--' : String(o.status)} />
         <KV k={t('Propiedades', 'Properties')} v={o.properties && (o.properties as unknown[]).length ? '' : t('ninguna', 'none')} />
       </div>

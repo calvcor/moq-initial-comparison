@@ -673,6 +673,9 @@ export interface InspectVersions {
 export interface TapSession {
   id: number;
   path: string;
+  peer: string | null; // IP del cliente
+  inspector_publisher: boolean; // el publicador del inspector (por su IP)
+  decoded: boolean; // versión que se decodifica (draft 18)
   started_ms: number;
   role: 'publisher' | 'subscriber' | null;
   transport: 'webtransport' | 'quic';

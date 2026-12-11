@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Download, Eye, EyeOff, Microscope, Play, Save, Square } from 'lucide-react';
 import { SettingsButton, SettingsModal } from './SettingsModal';
-import { JsonTree, SessionDetail, SessionList, implementation, roleLabel, useJson } from './InspectViews';
+import { JsonTree, SessionDetail, implementation, roleLabel, useJson } from './InspectViews';
 import type { InspectConfig, InspectState, InspectVersions, TapMessage, TapSession } from '../types';
 import { lang, locale, t } from '../lib/i18n';
 
@@ -142,6 +142,9 @@ export const InspectPage: React.FC = () => {
         : { label: t('DETENIDO', 'STOPPED'), style: 'bg-slate-500/20 text-slate-300 border-slate-500/30' };
 
   const ready = release?.state === 'ready';
+  const known = (sessions ?? []).some((s) => s.id === selected);
+  const firstOpen = (sessions ?? []).find((s) => !s.closed && s.role !== 'publisher') ?? (sessions ?? []).find((s) => !s.closed);
+  const shownSelected = known ? selected : (firstOpen?.id ?? null);
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 p-6 font-sans">
@@ -310,19 +313,23 @@ export const InspectPage: React.FC = () => {
           )}
         </section>
 
-        {state?.active && <ChainDiagram state={state} sessions={sessions} onSelect={setSelected} />}
-
         {state?.active && state.config.relay_url && <Players state={state} />}
 
+        {/* Maestro-detalle: las sesiones a la izquierda (fijas al desplazarse) y lo de la elegida a su derecha */}
         {state?.active && (
-          <SessionList
-            sessions={sessions}
-            selected={selected}
-            onSelect={setSelected}
-            onForget={() => fetch('/api/inspect/tap/sessions', { method: 'DELETE' })}
-          />
+          <div className="grid gap-4 lg:grid-cols-[22rem_minmax(0,1fr)] items-start">
+            <div className="lg:sticky lg:top-4">
+              <SessionsColumn state={state} sessions={sessions} selected={shownSelected} onSelect={setSelected} />
+            </div>
+            {shownSelected !== null ? (
+              <SessionDetail key={shownSelected} id={shownSelected} />
+            ) : (
+              <div className="rounded-xl border border-dashed border-slate-800 p-5 text-xs text-slate-500">
+                {t('Elige una sesión a la izquierda.', 'Pick a session on the left.')}
+              </div>
+            )}
+          </div>
         )}
-        {state?.active && selected !== null && <SessionDetail key={selected} id={selected} />}
 
         {state && (
           <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-2">
@@ -354,8 +361,23 @@ export const InspectPage: React.FC = () => {
 
 // --- Esquema de la cadena con lo negociado en cada tramo ---
 
-const ChainDiagram: React.FC<{ state: InspectState; sessions: TapSession[] | null; onSelect: (id: number) => void }> = ({ state, sessions, onSelect }) => {
-  const open = (sessions ?? []).filter((s) => !s.closed);
+// "moqt-18", "moq-lite-07" o la lista de wt-available-protocols ("\"moqt-18\", \"moq-lite-07\""), como etiquetas
+const versionList = (offered: string | null) =>
+  (offered ?? '')
+    .split(',')
+    .map((v) => v.trim().replace(/^"|"$/g, ''))
+    .filter(Boolean);
+
+const SessionsColumn: React.FC<{
+  state: InspectState;
+  sessions: TapSession[] | null;
+  selected: number | null;
+  onSelect: (id: number) => void;
+}> = ({ state, sessions, selected, onSelect }) => {
+  const [showClosed, setShowClosed] = useState(false);
+  const all = sessions ?? [];
+  const open = all.filter((s) => !s.closed);
+  const closed = all.filter((s) => s.closed);
   const publishers = open.filter((s) => s.role === 'publisher');
   const players = open.filter((s) => s.role !== 'publisher');
   const relay = (() => {
@@ -365,70 +387,138 @@ const ChainDiagram: React.FC<{ state: InspectState; sessions: TapSession[] | nul
       return state.config.relay_url || '--';
     }
   })();
+  const source = state.stream.source === 'camera' ? t('Cámara', 'Camera') : state.stream.source === 'tos' ? 'Tears of Steel' : 'Big Buck Bunny';
   return (
-    <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-3">
-      <h3 className="text-sm font-semibold text-white">{t('Tramos', 'Legs')}</h3>
-      <div className="grid gap-3 lg:grid-cols-[1fr_auto_1fr_auto_1fr] items-stretch text-xs">
-        <Node title={t('Fuente', 'Source')} lines={[`${state.stream.source === 'camera' ? t('Cámara', 'Camera') : state.stream.source === 'tos' ? 'Tears of Steel' : 'Big Buck Bunny'}, ${state.stream.fps} fps`, `UDP ${state.port} → ${state.input_format ?? '--'}`]}>
-          <div className="mt-2 pt-2 border-t border-slate-800">
-            <div className="text-slate-300 font-semibold">moq-cli {state.publisher_version ?? '--'}</div>
-            <div className="text-slate-500">{state.config.connect_version || t('ofrece todas sus versiones', 'offers all its versions')}</div>
-          </div>
-        </Node>
-        <Legs sessions={publishers} onSelect={onSelect} empty={t('sin sesión del publicador', 'no publisher session')} />
-        <Node title={`${t('Relay', 'Relay')} · ${relay}`} lines={[t('a través del tap', 'through the tap'), state.config.namespace]} />
-        <Legs sessions={players} onSelect={onSelect} empty={t('ningún reproductor por el tap', 'no player through the tap')} />
-        <Node title={t('Reproductores', 'Players')} lines={[t('embebido o externos, apuntados al tap', 'embedded or external, pointed at the tap')]} />
+    <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3 text-xs">
+      <div>
+        <h3 className="text-sm font-semibold text-white">{t('Sesiones', 'Sessions')}</h3>
+        <p className="text-[11px] text-slate-500">
+          {t(
+            'Cada cliente conectado al tap y su sesión con el relay: la versión negociada, las que ofrecía y qué implementación es cada extremo.',
+            'Each client connected to the tap and its session with the relay: the negotiated version, the ones it offered and which implementation each end is.',
+          )}
+        </p>
       </div>
+      <div className="rounded-lg border border-slate-700 bg-slate-950/60 p-3">
+        <div className="text-[11px] uppercase tracking-wide text-slate-500 font-semibold">{t('Relay', 'Relay')}</div>
+        <div className="font-semibold text-slate-100 break-words">{relay}</div>
+        <div className="text-slate-400 font-mono break-words">{state.config.namespace}</div>
+      </div>
+
+      <ColumnTitle>{t('Publicador', 'Publisher')}</ColumnTitle>
+      <div className="text-slate-400">
+        moq-cli {state.publisher_version ?? '--'} · {source}, {state.stream.fps} fps → <span className="font-mono">{state.input_format ?? '--'}</span> ·{' '}
+        {state.config.connect_version ? `${t('ofrece solo', 'offers only')} ${state.config.connect_version}` : t('ofrece todas sus versiones', 'offers all its versions')}
+      </div>
+      {publishers.map((s) => (
+        <LegCard key={s.id} s={s} selected={selected === s.id} onSelect={onSelect} />
+      ))}
+      {!publishers.length && <Empty>{state.running ? t('Conectando...', 'Connecting...') : t('El publicador no está en marcha', 'The publisher is not running')}</Empty>}
+
+      <ColumnTitle>{t('Reproductores', 'Players')}</ColumnTitle>
+      {players.map((s) => (
+        <LegCard key={s.id} s={s} selected={selected === s.id} onSelect={onSelect} />
+      ))}
+      {!players.length && <Empty>{t('Ninguno conectado al tap', 'None connected to the tap')}</Empty>}
+
+      {closed.length > 0 && (
+        <div className="space-y-1 pt-1 border-t border-slate-800">
+          <div className="flex items-center gap-2">
+            <button onClick={() => setShowClosed((v) => !v)} className="text-slate-400 hover:text-white">
+              {showClosed ? '▾' : '▸'} {t(`Cerradas (${closed.length})`, `Closed (${closed.length})`)}
+            </button>
+            <button onClick={() => fetch('/api/inspect/tap/sessions', { method: 'DELETE' })} className="ml-auto text-[11px] text-slate-500 hover:text-white">
+              {t('Olvidarlas', 'Forget them')}
+            </button>
+          </div>
+          {showClosed &&
+            closed.map((s) => (
+              <button
+                key={s.id}
+                onClick={() => onSelect(s.id)}
+                className={`w-full flex gap-2 rounded px-2 py-1 text-left ${selected === s.id ? 'bg-indigo-950/60' : 'hover:bg-slate-800/50'}`}
+              >
+                <span className="text-slate-400">#{s.id}</span>
+                <span className="text-slate-300">{roleLabel(s.role, s.decoded)}</span>
+                <span className="ml-auto font-mono text-slate-500">{s.protocol ?? '?'}</span>
+              </button>
+            ))}
+        </div>
+      )}
     </section>
   );
 };
 
-const Node: React.FC<{ title: string; lines: string[]; children?: React.ReactNode }> = ({ title, lines, children }) => (
-  <div className="rounded-lg border border-slate-700 bg-slate-950/60 p-3">
-    <div className="font-semibold text-slate-100">{title}</div>
-    {lines.map((l, i) => (
-      <div key={i} className="text-slate-400 font-mono break-all">
-        {l}
-      </div>
-    ))}
-    {children}
-  </div>
+const ColumnTitle: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+  <div className="text-[11px] uppercase tracking-wide text-slate-500 font-semibold">{children}</div>
 );
 
-// Cada sesión abierta de un lado: transporte, versiones ofrecidas y elegida e implementación de cada extremo
-const Legs: React.FC<{ sessions: TapSession[]; onSelect: (id: number) => void; empty: string }> = ({ sessions, onSelect, empty }) => (
-  <div className="flex flex-col justify-center gap-2 min-w-[14rem]">
-    {sessions.length === 0 && <div className="text-center text-slate-500">{empty}</div>}
-    {sessions.map((s) => (
-      <LegCard key={s.id} s={s} onSelect={onSelect} />
-    ))}
-  </div>
+const Empty: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+  <div className="rounded-lg border border-dashed border-slate-800 p-3 text-slate-500">{children}</div>
 );
 
-const LegCard: React.FC<{ s: TapSession; onSelect: (id: number) => void }> = ({ s, onSelect }) => {
-  const messages = useJson<TapMessage[]>(`/api/inspect/tap/sessions/${s.id}/messages?since=0`, 5000);
+const LegCard: React.FC<{ s: TapSession; selected: boolean; onSelect: (id: number) => void }> = ({ s, selected, onSelect }) => {
+  const messages = useJson<TapMessage[]>(s.decoded ? `/api/inspect/tap/sessions/${s.id}/messages?since=0` : null, 5000);
+  const offered = versionList(s.offered);
   return (
-    <button onClick={() => onSelect(s.id)} className="rounded-lg border border-indigo-800/60 bg-indigo-950/30 px-3 py-2 text-left hover:border-indigo-500">
-      <div className="text-center text-emerald-300 font-mono font-semibold">⇄ {s.protocol ?? '?'}</div>
-      <div className="text-[11px] text-slate-400">
-        #{s.id} {roleLabel(s.role)} · {s.transport === 'quic' ? 'QUIC' : 'WebTransport'}
+    <button onClick={() => onSelect(s.id)} className={`w-full rounded-lg border p-3 text-left space-y-2 ${selected ? 'border-indigo-400 bg-indigo-900/40' : 'border-slate-700 bg-slate-950/40 hover:border-indigo-500'}`}>
+      <div className="flex items-center gap-2">
+        <span className="text-slate-300">
+          #{s.id} {roleLabel(s.role, s.decoded)}
+        </span>
+        <span className="text-slate-500">· {s.transport === 'quic' ? 'QUIC' : 'WebTransport'}</span>
+        <span className="ml-auto rounded bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 font-mono font-semibold text-emerald-300">{s.protocol ?? '?'}</span>
       </div>
-      <div className="text-[11px] text-slate-500 font-mono break-all">
-        {t('ofrecidas', 'offered')}: {s.offered ?? '--'}
+      <div className="flex flex-wrap gap-1">
+        <span className="text-slate-500 mr-1">{t('ofrecía', 'offered')}</span>
+        {offered.map((v) => (
+          <span key={v} className={`rounded px-1.5 py-0.5 font-mono text-[11px] ${v === s.protocol ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-800 text-slate-400'}`}>
+            {v}
+          </span>
+        ))}
+        {!offered.length && <span className="text-slate-500">--</span>}
       </div>
-      <div className="text-[11px] text-slate-500 font-mono break-all">
-        {implementation(messages, 'down') ?? '?'} ⇄ {implementation(messages, 'up') ?? '?'}
-      </div>
+      {s.decoded ? (
+        <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 text-[11px]">
+          <span className="text-slate-500">{t('cliente', 'client')}</span>
+          <span className="font-mono text-slate-300 break-words">{implementation(messages, 'down') ?? '--'}</span>
+          <span className="text-slate-500">relay</span>
+          <span className="font-mono text-slate-300 break-words">{implementation(messages, 'up') ?? '--'}</span>
+        </div>
+      ) : (
+        <div className="text-[11px] text-amber-300/90">
+          {t('Esta versión no se decodifica: solo se cuentan los bytes.', 'This version is not decoded: only bytes are counted.')}
+        </div>
+      )}
     </button>
   );
 };
 
 // --- Reproductores: el embebido y cómo apuntar uno externo al tap ---
 
+// Las versiones que admite el @moq/net de /inspect-preview/ (web/inspect-preview/package-lock.json), en su orden de
+// preferencia (VERSIONS en connection/connect.js). La 23 es un port parcial que la librería solo ofrece si se nombra.
+// Si se cambia la versión de @moq/watch de esa página, hay que revisar esta lista.
+const PLAYER_VERSIONS = [
+  'moq-lite-07',
+  'moq-lite-06',
+  'moq-lite-05',
+  'moq-lite-04',
+  'moq-lite-03',
+  'moq-lite-02',
+  'moq-lite-01',
+  'moq-transport-23',
+  'moq-transport-22',
+  'moq-transport-20',
+  'moq-transport-18',
+];
+const PLAYER_DEFAULT = PLAYER_VERSIONS.filter((v) => v !== 'moq-transport-23');
+
 const Players: React.FC<{ state: InspectState }> = ({ state }) => {
   const [open, setOpen] = useState(false);
-  const [versions, setVersions] = useState('moq-transport-18');
+  const [offered, setOffered] = useState<string[]>(['moq-transport-18']);
+  const versions = PLAYER_VERSIONS.filter((v) => offered.includes(v)).join(',');
+  const toggle = (v: string) => setOffered((prev) => (prev.includes(v) ? prev.filter((x) => x !== v) : [...prev, v]));
   const [height, setHeight] = useState(360);
   const frameRef = useRef<HTMLIFrameElement>(null);
   useEffect(() => {
@@ -450,19 +540,12 @@ const Players: React.FC<{ state: InspectState }> = ({ state }) => {
     <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-3">
       <div className="flex flex-wrap items-center gap-3">
         <h3 className="text-sm font-semibold text-white">{t('Reproductores', 'Players')}</h3>
-        <label className="text-xs text-slate-400 flex items-center gap-2 ml-auto">
-          {t('El embebido ofrece', 'The embedded one offers')}
-          <input
-            className="px-2 py-1 rounded bg-slate-950 border border-slate-700 font-mono text-xs w-80"
-            value={versions}
-            onChange={(e) => setVersions(e.target.value)}
-            spellCheck={false}
-          />
-        </label>
+
         <button
           type="button"
+          disabled={!offered.length && !open}
           onClick={() => setOpen((v) => !v)}
-          className="flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs text-slate-200 hover:bg-slate-700"
+          className="ml-auto flex items-center gap-2 rounded-lg disabled:opacity-40 border border-slate-700 bg-slate-800 px-3 py-2 text-xs text-slate-200 hover:bg-slate-700"
         >
           {open ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
           {open ? t('Cerrar', 'Close') : t('Abrir el embebido', 'Open embedded')}
@@ -470,10 +553,25 @@ const Players: React.FC<{ state: InspectState }> = ({ state }) => {
       </div>
       <p className="text-[11px] text-slate-500">
         {t(
-          `Embebido: un @moq/watch propio (/inspect-preview/) conectado al tap (${tapUrl}), que abre la misma sesión con el relay. Versiones separadas por comas, por ejemplo moq-transport-18,moq-lite-03.`,
-          `Embedded: its own @moq/watch (/inspect-preview/) connected to the tap (${tapUrl}), which opens the same session with the relay. Versions separated by commas, for example moq-transport-18,moq-lite-03.`,
+          `Embebido: un @moq/watch propio (/inspect-preview/) conectado al tap (${tapUrl}), que abre la misma sesión con el relay. Ofrece las versiones marcadas y elige el relay; al cambiarlas, el reproductor abierto se conecta de nuevo.`,
+          `Embedded: its own @moq/watch (/inspect-preview/) connected to the tap (${tapUrl}), which opens the same session with the relay. It offers the checked versions and the relay picks; changing them reconnects an open player.`,
         )}
       </p>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+        <span className="text-slate-400">{t('Versiones que ofrece', 'Versions it offers')}:</span>
+        {PLAYER_VERSIONS.map((v) => (
+          <label key={v} className="flex items-center gap-1 font-mono text-slate-300 cursor-pointer">
+            <input type="checkbox" checked={offered.includes(v)} onChange={() => toggle(v)} className="accent-indigo-500" />
+            {v}
+          </label>
+        ))}
+        <button onClick={() => setOffered(['moq-transport-18'])} className="text-[11px] text-slate-400 hover:text-white">
+          {t('Solo draft 18', 'Draft 18 only')}
+        </button>
+        <button onClick={() => setOffered(PLAYER_DEFAULT)} className="text-[11px] text-slate-400 hover:text-white">
+          {t('Las de @moq/watch por defecto', '@moq/watch defaults')}
+        </button>
+      </div>
       <div className="text-[11px] text-slate-400 space-y-1">
         <div className="font-semibold text-slate-300">{t('Reproductores externos', 'External players')}</div>
         {host ? (
@@ -511,7 +609,7 @@ const Players: React.FC<{ state: InspectState }> = ({ state }) => {
           title={t('Reproductor embebido del inspector', 'Inspector embedded player')}
           allow="autoplay; fullscreen"
           style={{ height }}
-          className="w-full border-0 bg-transparent"
+          className="w-full max-w-[60rem] border-0 bg-transparent"
         />
       )}
     </section>

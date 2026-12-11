@@ -9,6 +9,8 @@ Por sesión se guardan:
 El reenvío no depende de nada de esto: si el decodificador falla, se anota el error y los bytes siguen pasando.
 """
 import logging
+import os
+import socket
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -28,6 +30,23 @@ MAX_SESSIONS = 50
 HEX_PREVIEW = 64  # bytes del principio de cada payload que se muestran en hex
 ID_TIMESCALE = 0x40B70
 COMPRESSION = 0x40B6C  # la pista va comprimida (DEFLATE por subgrupo)
+
+# El publicador del inspector corre en el orquestador: sus sesiones se reconocen por la IP de ese contenedor, aunque
+# el protocolo negociado (moq-lite) no se decodifique
+PUBLISHER_HOST = os.environ.get("TAP_PUBLISHER_HOST", "orchestrator")
+_publisher_ips = {"at": 0.0, "ips": set()}
+
+
+def publisher_ips() -> set:
+    now = time.time()
+    if now - _publisher_ips["at"] > 30:
+        _publisher_ips["at"] = now
+        try:
+            _publisher_ips["ips"] = set(socket.gethostbyname_ex(PUBLISHER_HOST)[2])
+        except OSError:
+            pass
+    return _publisher_ips["ips"]
+
 
 # Sentido de un stream: down = del cliente al relay, up = del relay al cliente
 DIRECTIONS = ("down", "up")
@@ -153,7 +172,10 @@ class Capture:
     errors: list = field(default_factory=list)
 
     def role(self) -> Optional[str]:
-        """Publicador si el cliente anuncia o publica, o si el relay le pide pistas; reproductor si se suscribe."""
+        """Publicador si es el del inspector (por su IP), si anuncia o publica, o si el relay le pide pistas; reproductor si
+        se suscribe."""
+        if self.session.peer and self.session.peer in publisher_ips():
+            return "publisher"
         sent = {m["type"] for m in self.messages if m["dir"] == "down"}
         received = {m["type"] for m in self.messages if m["dir"] == "up"}
         if any(t.startswith("PUBLISH") or t == "NAMESPACE" for t in sent) or received & {"SUBSCRIBE", "FETCH"}:
@@ -415,7 +437,8 @@ class CaptureObserver(Observer):
 
     def summary(self, c: Capture) -> dict:
         s = c.session
-        return {"id": s.id, "path": s.path, "started_ms": c.started_ms, "role": c.role(), "transport": c.transport, "offered": c.offered,
+        return {"id": s.id, "path": s.path, "peer": s.peer, "inspector_publisher": bool(s.peer and s.peer in publisher_ips()),
+                "decoded": bool(c.protocol and moqt.draft_number(c.protocol) == 18), "started_ms": c.started_ms, "role": c.role(), "transport": c.transport, "offered": c.offered,
                 "protocol": c.protocol, "status": c.status, "origin": c.origin, "user_agent": c.user_agent,
                 "upstream_url": c.upstream_url, "closed": c.closed, "bytes": c.bytes, "messages": len(c.messages),
                 "tracks": len(c.tracks), "errors": c.errors[-5:]}
