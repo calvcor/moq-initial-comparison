@@ -13,7 +13,8 @@ async function apiError(res: Response): Promise<string> {
   try {
     const body = await res.json();
     if (typeof body.detail === 'string') return body.detail;
-    if (Array.isArray(body.detail)) return body.detail.map((d: { msg?: string }) => d.msg ?? '').join('; ');
+    // Errores de validación de FastAPI: el mensaje, sin el prefijo de pydantic
+    if (Array.isArray(body.detail)) return body.detail.map((d: { msg?: string }) => (d.msg ?? '').replace(/^Value error, /, '')).join('; ');
   } catch {
     // sin cuerpo JSON
   }
@@ -150,7 +151,7 @@ export const LoadCampaignPage: React.FC = () => {
               <span>{t('Relay', 'Relay')}</span>
               <input
                 className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm font-mono text-slate-100 focus:border-indigo-500 outline-none"
-                placeholder="https://relay.example.org:443/anon"
+                placeholder="https://relay.example.org"
                 value={form?.relay_url ?? ''}
                 onChange={(e) => edit({ relay_url: e.target.value })}
                 disabled={!form}
@@ -178,8 +179,8 @@ export const LoadCampaignPage: React.FC = () => {
           </div>
           <p className="text-[11px] text-slate-500">
             {t(
-              'moqt://host:puerto[/ruta] para QUIC directo, o https://host:puerto[/ruta] para WebTransport. La ruta es la que pida el relay (por ejemplo, su raíz de autorización).',
-              'moqt://host:port[/path] for raw QUIC, or https://host:port[/path] for WebTransport. The path is whatever the relay expects (for example, its authorization root).',
+              'https://host[:puerto][/ruta] para WebTransport, o moqt://host[:puerto][/ruta] para QUIC directo. Sin puerto, el 443. La ruta es la que pida el relay (por ejemplo, su raíz de autorización); si no pide ninguna, se publica en la raíz.',
+              'https://host[:port][/path] for WebTransport, or moqt://host[:port][/path] for raw QUIC. Without a port, 443. The path is whatever the relay expects (for example, its authorization root); without one, the broadcast goes to the relay root.',
             )}
           </p>
 

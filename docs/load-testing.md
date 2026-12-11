@@ -40,7 +40,7 @@ python3 -u tsgate.py 5006 load \
 
 ## Relay and namespace
 
-- **Relay URL**: `https://host:port[/path]` for WebTransport or `moqt://host:port[/path]` for raw QUIC; the port is required. The path is whatever the relay expects, for example its authorization root. The relay's certificate must be valid for its name: the publisher does not skip verification.
+- **Relay URL**: `https://host[:port][/path]` for WebTransport or `moqt://host[:port][/path]` for raw QUIC. Without a port, 443 is used and saved in the URL. The path is whatever the relay expects, for example its authorization root; without one the broadcast is published at the relay's root. The relay's certificate must be valid for its name: the publisher does not skip verification.
 - **Namespace**: the broadcast path, fields separated by `/` (default `testbed/load.hang`). Over MoQ Transport each field is one element of the namespace tuple. The `.hang` extension tells `moq-cli` and `@moq/watch` which catalog format to use; without it `moq-cli` warns.
 - Saving a new relay or namespace while the load source is publishing restarts the load branch with them.
 

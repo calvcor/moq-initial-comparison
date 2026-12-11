@@ -28,8 +28,10 @@ LOAD_FILE = os.path.join(os.path.dirname(VIDEO_FILE), "load-config.json")
 # Versión de MoQ Transport con la que se conecta el publicador (docs/load-testing.md)
 CONNECT_VERSION = "moq-transport-18"
 
-# moqt://host:puerto[/ruta] (QUIC directo) o https://host:puerto[/ruta] (WebTransport); el puerto es obligatorio
-RELAY_URL_RE = re.compile(r"^(moqt|https)://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\]):(\d{1,5})(/[^\s'\"]*)?$")
+# moqt://host[:puerto][/ruta] (QUIC directo) o https://host[:puerto][/ruta] (WebTransport). Sin puerto se guarda con el
+# 443, para que la URL publicada no dependa del puerto por defecto de cada esquema en moq-cli
+RELAY_URL_RE = re.compile(r"^(moqt|https)://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::(\d{1,5}))?(/[^\s'\"]*)?$")
+DEFAULT_RELAY_PORT = 443
 # Campos del namespace separados por "/": moq-cli publica el broadcast con ese path, y en MoQ Transport cada campo es
 # un elemento de la tupla del namespace
 NAMESPACE_RE = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
@@ -47,8 +49,14 @@ class LoadConfig(BaseModel):
         value = value.strip()
         if value:
             match = RELAY_URL_RE.match(value)
-            if not match or not 0 < int(match.group(3)) < 65536:
-                raise ValueError("relay_url: moqt://host:puerto[/ruta] (QUIC) o https://host:puerto[/ruta] (WebTransport)")
+            if not match:
+                raise ValueError("el relay debe ser una URL https://host[:puerto][/ruta] (WebTransport) o moqt://host[:puerto][/ruta] (QUIC directo)")
+            scheme, host, port, path = match.groups()
+            if port is None:
+                port = str(DEFAULT_RELAY_PORT)
+            elif not 0 < int(port) < 65536:
+                raise ValueError(f"puerto del relay fuera de rango: {port}")
+            value = f"{scheme}://{host}:{port}{path or ''}"
         return value
 
     @field_validator("namespace")
@@ -56,7 +64,7 @@ class LoadConfig(BaseModel):
     def check_namespace(cls, value: str) -> str:
         value = value.strip()
         if not NAMESPACE_RE.match(value):
-            raise ValueError("namespace: campos de letras, números, '.', '_' o '-' separados por '/'")
+            raise ValueError("el namespace debe ser campos de letras, números, '.', '_' o '-' separados por '/'")
         return value
 
 
