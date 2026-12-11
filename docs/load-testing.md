@@ -51,7 +51,8 @@ The **Load campaigns** page (`/load`, linked from the dashboard header) shows:
 - The relay and namespace, with **Save**, **Start load source** and **Stop**.
 - What is published: source, frame rate, GOP, renditions and audio of the current stream configuration, and the CMAF packaging.
 - The publisher: `moq-cli` version, MoQ version offered, input port, whether the master source runs, publishing since, automatic restarts and ingest anomalies.
-- The last lines of the branch's log (gate, FFmpeg and `moq-cli`), to see why it is not publishing.
+- The last 300 lines of the branch's log (gate, FFmpeg and `moq-cli`), kept across supervisor relaunches, each marked with a `=====` line, and the exit code of each stage, to see why it is not publishing.
+- **Preview** (closed by default): the same `@moq/watch` build as the comparison, subscribed to the saved namespace through the saved relay (`https://` only: browsers do not open raw QUIC). Target latency (auto or fixed) and rendition (auto or fixed) can be chosen; it shows the connection state, rendition, relay estimate, applied delay, decoded and late frames, and the timestamp of the last decoded frame, which must advance in a live stream. It is one more subscriber of the relay, so close it during measurements. It does not measure glass-to-glass latency. In the console the player is `window.loadPreviewPlayer`.
 
 While load mode is on, the dashboard shows a notice and does not mount its players.
 
