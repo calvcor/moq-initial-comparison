@@ -620,6 +620,18 @@ def tap_sync(relay_url: str) -> None:
         tap_upstream(relay_url)
 
 
+def tap_reset() -> None:
+    """Captura de cero: el tap cierra sus sesiones abiertas (los clientes vuelven a conectar) y olvida todo lo capturado.
+    Si no responde, se anota y se sigue: la emisión no depende de la captura."""
+    try:
+        resp = requests.delete(f"{TAP_API_URL}/sessions", params={"all": 1}, timeout=3)
+        resp.raise_for_status()
+        logger.info(f"Inspector: captura del tap vaciada ({resp.json().get('closed', 0)} sesiones abiertas cerradas)")
+    except Exception as e:
+        tap_state.update(error=str(e))
+        logger.warning(f"Inspector: no se pudo vaciar la captura del tap: {e}")
+
+
 def tap_forward(path: str, params, method: str = "GET") -> requests.Response:
     """Consulta a la API interna del tap (lanza la excepción de requests si no responde)."""
     return requests.request(method, f"{TAP_API_URL}/{path.lstrip('/')}", params=params, timeout=5)

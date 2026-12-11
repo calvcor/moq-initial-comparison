@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Download, Eye, EyeOff, Microscope, Play, Save, Square } from 'lucide-react';
+import { ArrowLeft, Download, Eye, EyeOff, Microscope, Play, RotateCcw, Save, Square } from 'lucide-react';
 import { SettingsButton, SettingsModal } from './SettingsModal';
 import { JsonTree, SessionDetail, implementation, roleLabel, useJson } from './InspectViews';
 import type { InspectConfig, InspectState, InspectVersions, TapMessage, TapSession } from '../types';
@@ -94,7 +94,7 @@ export const InspectPage: React.FC = () => {
   const versions = useJson<InspectVersions>(`/api/inspect/versions?tick=${versionsTick}`, 5000);
   const sessions = useJson<TapSession[]>(state?.active ? '/api/inspect/tap/sessions' : null);
 
-  const call = async (path: string, method: string, body?: InspectConfig) => {
+  const call = async (path: string, method: string, body?: InspectConfig, fresh = false) => {
     setBusy(true);
     setError(null);
     try {
@@ -107,6 +107,8 @@ export const InspectPage: React.FC = () => {
       const next = await res.json();
       if (next && 'config' in next) setState(next);
       if (body) setDirty(false);
+      // Iniciar y Reiniciar empiezan la captura de cero: se deja de mostrar la sesión elegida, que ya no existe
+      if (fresh) setSelected(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -292,9 +294,20 @@ export const InspectPage: React.FC = () => {
             <button
               className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-sm font-semibold text-white disabled:opacity-40"
               disabled={!form?.relay_url || busy || publishing}
-              onClick={() => form && call(`/api/inspect/start?lang=${lang}`, 'POST', form)}
+              onClick={() => form && call(`/api/inspect/start?lang=${lang}`, 'POST', form, true)}
             >
               <Play className="w-4 h-4" /> {t('Iniciar', 'Start')}
+            </button>
+            <button
+              className="flex items-center gap-1.5 px-4 py-2 rounded-lg border border-amber-600/60 text-sm font-semibold text-amber-200 hover:bg-amber-950/40 disabled:opacity-40"
+              disabled={!state?.active || busy}
+              onClick={() => call(`/api/inspect/restart?lang=${lang}`, 'POST', undefined, true)}
+              title={t(
+                'Reinicia toda la cadena: el tap cierra todas las sesiones y empieza la captura de cero, y la fuente (desde el principio) y el publicador vuelven a arrancar. Los reproductores vuelven a conectar solos.',
+                'Restarts the whole chain: the tap closes every session and starts capturing from scratch, and the source (from the beginning) and the publisher start again. Players reconnect by themselves.',
+              )}
+            >
+              <RotateCcw className="w-4 h-4" /> {t('Reiniciar', 'Restart')}
             </button>
             <button
               className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-700 hover:bg-rose-600 text-sm font-semibold text-white disabled:opacity-40"

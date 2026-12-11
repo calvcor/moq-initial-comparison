@@ -8,7 +8,7 @@ Rutas (puerto TAP_API_PORT, 8090 por defecto; solo en la red interna de Compose)
 - GET  /sessions/{id}/messages?since=<seq>: mensajes de control
 - GET  /sessions/{id}/objects?track=<alias>&group=<n>&limit=: cabeceras de objetos (con el contenido decodificado si se guardó)
 - POST /sessions/{id}/capture?track=<alias>: guardar y decodificar el contenido del siguiente grupo de esa pista
-- DELETE /sessions: olvidar las sesiones cerradas
+- DELETE /sessions: olvidar las sesiones cerradas; con ?all=1, cerrar también las abiertas y empezar la captura de cero
 """
 import asyncio
 import logging
@@ -97,7 +97,18 @@ def build_app(tap: tapmod.Tap, observer: CaptureObserver) -> web.Application:
         return web.json_response({"ok": True})
 
     @routes.delete("/sessions")
-    async def forget(_):
+    async def forget(request: web.Request):
+        if request.query.get("all") in ("1", "true"):
+            # Reinicio: se cierran las sesiones abiertas (sus clientes vuelven a conectar y empiezan una sesión nueva)
+            # y no se guarda nada de ninguna sesión anterior, aunque siga llegando algún evento suyo
+            closed = 0
+            for s in list(tap.sessions.values()):
+                if not s.closed:
+                    tapmod.close_session(tap, s, "tap", 0, "inspector reiniciado")
+                    closed += 1
+            tap.sessions.clear()
+            observer.forget_before(tap.next_id())
+            return web.json_response({"ok": True, "closed": closed})
         for sid in [sid for sid, c in observer.captures.items() if c.closed]:
             del observer.captures[sid]
         return web.json_response({"ok": True})

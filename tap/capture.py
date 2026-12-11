@@ -193,11 +193,18 @@ class Capture:
 class CaptureObserver(Observer):
     def __init__(self):
         self.captures: dict[int, Capture] = {}
+        self.first_id = 0  # las sesiones anteriores a un reinicio no se capturan aunque llegue algún evento suyo
+
+    def forget_before(self, first_id: int) -> None:
+        self.first_id = first_id
+        self.captures.clear()
 
     # --- conexión ---
 
     def session(self, session: Session, event: str, info: dict) -> None:
         logger.info(f"sesión {session.id} {event} {info}")
+        if session.id < self.first_id:
+            return
         c = self.captures.get(session.id)
         if c is None:
             c = self.captures[session.id] = Capture(session=session)

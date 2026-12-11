@@ -60,6 +60,8 @@ INSPECT = Localized({
                         "A measurement campaign is running, paused or in preview: finish it before switching to inspection mode"),
     "load_active": ("La emisión está en modo carga: detén la fuente de carga antes de pasar a modo inspección",
                     "The stream is in load mode: stop the load source before switching to inspection mode"),
+    "not_active": ("El inspector no está en marcha: pulsa Iniciar",
+                   "The inspector is not running: press Start"),
     "inspect_active": ("La emisión está en modo inspección (página Inspector): detén el inspector antes",
                        "The stream is in inspection mode (Inspector page): stop the inspector first"),
     "no_relay": ("Falta el relay al que reenvía el tap", "The relay the tap forwards to is missing"),

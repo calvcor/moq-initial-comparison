@@ -1249,6 +1249,8 @@ def post_inspect_start(config: Optional[inspector.InspectConfig] = None, lang: s
                 inspector.state.resume_comparison = desired_running
             inspector.state.config = config
             inspector.state.active = True
+            # Cada inicio empieza la captura de cero: sin las sesiones de la vez anterior
+            inspector.tap_reset()
             try:
                 start_pipeline()
             except Exception:
@@ -1257,6 +1259,22 @@ def post_inspect_start(config: Optional[inspector.InspectConfig] = None, lang: s
             finally:
                 inspector.state.save()
         logger.info(f"Modo inspección: moq-cli {version} ({fmt}) publicando a través del tap en {config.relay_url}")
+        return inspect_view()
+
+@app.post("/api/inspect/restart")
+def post_inspect_restart(lang: str = "es"):
+    """Reinicia toda la cadena del inspector con la configuración guardada: el tap cierra todas sus sesiones y empieza la
+    captura de cero, y la fuente maestra, la compuerta y el publicador vuelven a arrancar (el vídeo, desde el
+    principio). Los reproductores conectados al tap vuelven a conectar con una sesión nueva."""
+    with i18n.language(lang):
+        if not inspector.state.active:
+            raise HTTPException(status_code=409, detail=i18n.INSPECT["not_active"])
+        with lifecycle:
+            kill_proc(processes.get("inspect_pipeline"))
+            processes["inspect_pipeline"] = None
+            inspector.tap_reset()
+            start_pipeline(restart_source=True)
+        logger.info("Modo inspección: cadena reiniciada (fuente, publicador y captura)")
         return inspect_view()
 
 @app.post("/api/inspect/stop")

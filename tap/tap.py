@@ -116,6 +116,9 @@ class Tap:
         self._next_id = 1
         self.verify_upstream = os.environ.get("TAP_UPSTREAM_INSECURE") != "1"
 
+    def next_id(self) -> int:
+        return self._next_id
+
     def new_session(self, path: str, peer: Optional[str] = None) -> Session:
         s = Session(id=self._next_id, path=path, peer=peer)
         self._next_id += 1
