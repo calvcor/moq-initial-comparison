@@ -51,7 +51,10 @@ export function implementation(messages: TapMessage[] | null, dir: 'down' | 'up'
   const setup = messages?.find((m) => m.dir === dir && m.type === 'SETUP');
   const options = (setup?.fields as { options?: Array<{ name?: string; value?: unknown }> })?.options;
   const impl = options?.find((o) => o.name === 'MOQT_IMPLEMENTATION');
-  return impl ? String(impl.value) : null;
+  if (impl) return String(impl.value);
+  // moq-lite: parámetro IMPLEMENTATION del SETUP
+  const lite = (setup?.fields as { implementation?: unknown })?.implementation;
+  return lite ? String(lite) : null;
 }
 
 // --- Detalle de una sesión: conexión, mensajes y pistas, en pestañas ---
@@ -105,8 +108,8 @@ export const SessionDetail: React.FC<{ id: number }> = ({ id }) => {
       {!detail.decoded && (
         <div className="px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-950/30 text-amber-200">
           {t(
-            `Se negoció ${detail.protocol ?? 'una versión desconocida'}, que el tap no decodifica (solo MoQ Transport draft 18): los mensajes salen como UNKNOWN, solo con su tamaño y sus bytes, y no se ven pistas ni objetos. Para verlo todo, haz que este cliente ofrezca solo moq-transport-18 (en el publicador, «Versiones que ofrece el publicador»; en el embebido, «Solo draft 18»).`,
-            `${detail.protocol ?? 'An unknown version'} was negotiated, which the tap does not decode (only MoQ Transport draft 18): messages show as UNKNOWN, with only their size and bytes, and no tracks or objects. To see everything, make this client offer only moq-transport-18 (for the publisher, “Versions the publisher offers”; for the embedded player, “Draft 18 only”).`,
+            `Se negoció ${detail.protocol ?? 'una versión desconocida'}, que el tap no decodifica (solo MoQ Transport draft 18 y moq-lite-07): los mensajes salen como UNKNOWN, solo con su tamaño y sus bytes, y no se ven pistas ni objetos. Para verlo todo, haz que este cliente ofrezca moq-transport-18 o moq-lite-07 (en el publicador, «Versiones que ofrece el publicador»; en el embebido, sus casillas).`,
+            `${detail.protocol ?? 'An unknown version'} was negotiated, which the tap does not decode (only MoQ Transport draft 18 and moq-lite-07): messages show as UNKNOWN, with only their size and bytes, and no tracks or objects. To see everything, make this client offer moq-transport-18 or moq-lite-07 (for the publisher, “Versions the publisher offers”; for the embedded player, its checkboxes).`,
           )}
         </div>
       )}
@@ -252,6 +255,7 @@ const TrackExplorer: React.FC<{ sessionId: number; tracks: TapTrack[] }> = ({ se
   const [group, setGroup] = useState<number | null>(null);
   const [object, setObject] = useState<number | null>(null);
   const track = tracks.find((tr) => String(tr.alias) === alias) ?? null;
+  const isLite = track !== null && track.timescale !== null && track.timescale !== undefined;
   const objectsUrl =
     track && group !== null
       ? `/api/inspect/tap/sessions/${sessionId}/objects?${new URLSearchParams({ track: String(track.alias), group: String(group), limit: '2000' })}`
@@ -284,7 +288,9 @@ const TrackExplorer: React.FC<{ sessionId: number; tracks: TapTrack[] }> = ({ se
           >
             <div className="font-mono text-slate-100">{tr.name ?? '?'}</div>
             <div className="text-[11px] text-slate-500 font-mono">
-              alias {String(tr.alias)} · {tr.objects} obj{tr.id_timescale ? ` · ID_TIMESCALE ${tr.id_timescale}` : ''}
+              {typeof tr.alias === 'number' ? `alias ${tr.alias} · ` : tr.namespace ? `${tr.namespace} · ` : ''}
+              {tr.objects} obj{tr.id_timescale ? ` · ID_TIMESCALE ${tr.id_timescale}` : ''}
+              {tr.timescale !== null && tr.timescale !== undefined ? ` · Timescale ${tr.timescale}` : ''}
             </div>
           </button>
         ))}
@@ -293,7 +299,14 @@ const TrackExplorer: React.FC<{ sessionId: number; tracks: TapTrack[] }> = ({ se
 
       {track && (
         <>
-          {track.id_timescale ? (
+          {isLite ? (
+            <p className="text-[11px] text-slate-500">
+              {t(
+                `moq-lite: un grupo se nombra por su inicio, el instante de su frame 0 en el Timescale de la pista (${track.timescale ?? '?'}), y sus frames por su posición en el grupo (el ID no viaja). Cada frame lleva la diferencia de instante con el anterior (Δt), salvo el frame 0.`,
+                `moq-lite: a group is named by its start, its frame 0's time in the track's Timescale (${track.timescale ?? '?'}), and its frames by their position in the group (the ID does not travel). Each frame carries the time difference to the previous one (Δt), except frame 0.`,
+              )}
+            </p>
+          ) : track.id_timescale ? (
             <p className="text-[11px] text-slate-500">
               {t(
                 `La pista declara ID_TIMESCALE ${track.id_timescale}: el Object ID es el instante del objeto dentro del grupo en esa escala (y el grupo, el de su inicio), así que los IDs no son consecutivos. Un receptor que exija IDs consecutivos solo ve el primero de cada grupo.`,
@@ -363,12 +376,12 @@ const TrackExplorer: React.FC<{ sessionId: number; tracks: TapTrack[] }> = ({ se
                         <th className="py-1 px-2">ID</th>
                         <th
                           className="pr-2"
-                          title={t(
+                          title={isLite ? t('Diferencia de instante con el frame anterior, en el Timescale de la pista', 'Time difference to the previous frame, in the track’s Timescale') : t(
                             'Lo que va en el cable. En un subgrupo, el ID menos el anterior, menos 1 (el primero, el ID); en un FETCH, el ID o la diferencia, sin restar 1',
                             'What goes on the wire. In a subgroup, the ID minus the previous one, minus 1 (the first, the ID itself); in a FETCH, the ID or the difference, without the minus 1',
                           )}
                         >
-                          delta
+                          {isLite ? 'Δt' : 'delta'}
                         </th>
                         <th className="pr-2">{t('Tamaño', 'Size')}</th>
                         <th className="pr-2">{t('Vía', 'Via')}</th>
@@ -385,9 +398,9 @@ const TrackExplorer: React.FC<{ sessionId: number; tracks: TapTrack[] }> = ({ se
                           <td className="py-0.5 px-2">
                             {o.object_id ?? '--'} {o.decoded ? <span className="text-emerald-400">●</span> : null}
                           </td>
-                          <td className="pr-2 text-slate-400">{o.id_delta ?? '--'}</td>
+                          <td className="pr-2 text-slate-400">{isLite ? (((o.properties as Record<string, number> | null)?.timestamp_delta) ?? '--') : (o.id_delta ?? '--')}</td>
                           <td className="pr-2">{o.size !== null ? fmtBytes(o.size) : '--'}</td>
-                          <td className="pr-2 font-sans text-slate-400">{o.fetch ? 'FETCH' : o.datagram ? 'datagram' : 'subgroup'}</td>
+                          <td className="pr-2 font-sans text-slate-400">{o.fetch ? 'FETCH' : o.datagram ? 'datagram' : isLite ? t('grupo', 'group') : 'subgroup'}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -408,16 +421,18 @@ const TrackExplorer: React.FC<{ sessionId: number; tracks: TapTrack[] }> = ({ se
 
 const ObjectDetail: React.FC<{ o: TapObject }> = ({ o }) => {
   const d = o.decoded;
+  // Una lista (draft 18) o un objeto con sus campos (moq-lite: Δt y tamaño descomprimido)
+  const hasProps = !!o.properties && Object.keys(o.properties as object).length > 0;
   return (
     <div className="space-y-3 text-xs">
       <div className="grid gap-y-1">
         <KV k={t('Grupo / objeto', 'Group / object')} v={`${o.group} / ${o.object_id}`} />
-        <KV k={t('Instante (ID_TIMESCALE)', 'Time (ID_TIMESCALE)')} v={o.timestamp_s !== null ? `${o.timestamp_s.toFixed(3)} s` : '--'} />
+        <KV k={t('Instante', 'Time')} v={o.timestamp_s !== null ? `${o.timestamp_s.toFixed(3)} s` : '--'} />
         <KV k={t('Delta en el cable / tamaño', 'Wire delta / size')} v={`${o.id_delta ?? '--'} / ${o.size ?? '--'} B`} />
         <KV k={t('Estado', 'Status')} v={o.status === null || o.status === undefined ? '--' : String(o.status)} />
-        <KV k={t('Propiedades', 'Properties')} v={o.properties && (o.properties as unknown[]).length ? '' : t('ninguna', 'none')} />
+        <KV k={t('Propiedades', 'Properties')} v={hasProps ? '' : t('ninguna', 'none')} />
       </div>
-      {o.properties && (o.properties as unknown[]).length ? <JsonTree value={o.properties} depth={1} /> : null}
+      {hasProps ? <JsonTree value={o.properties} depth={1} /> : null}
       {!d ? (
         <p className="text-slate-500">
           {t(

@@ -1,8 +1,8 @@
 # MoQ inspector decoder
 
-`moqt.py` and `media.py` decode what the tap copies, as a pure library: Python 3.12 standard library only, no network or file I/O. The tap feeds each stream's bytes in the order it forwards them and gets back the messages or objects that completed. Run the tests with `python3 -m unittest discover tap/tests`.
+`moqt.py` (MoQ Transport), `lite.py` (moq-lite-07) and `media.py` (payloads) decode what the tap copies, as a pure library: Python 3.12 standard library only, no network or file I/O. The tap feeds each stream's bytes in the order it forwards them and gets back the messages or objects that completed. Run the tests with `python3 -m unittest discover tap/tests`.
 
-The reference is the text of draft-ietf-moq-transport-18 and moq-dev's implementation (`rs/moq-net/src/ietf` at tag `moq-cli-v0.22.3`); every table in `moqt.py` notes where its values come from. Nothing is guessed: whatever is not recognised is returned as hex, and a field that could not be read is absent, never filled in.
+The reference is the text of draft-ietf-moq-transport-18 and moq-dev's implementation (`rs/moq-net/src/ietf` at tag `moq-cli-v0.22.3`); every table in `moqt.py` notes where its values come from. For moq-lite the reference is `drafts/draft-lcurley-moq-lite.md` in moq-dev at the same tag, which describes moq-lite-07. Nothing is guessed: whatever is not recognised is returned as hex, and a field that could not be read is absent, never filled in.
 
 ## Interface
 
@@ -12,6 +12,12 @@ The reference is the text of draft-ietf-moq-transport-18 and moq-dev's implement
 - `media.decode_cmaf(payload, trex=None)`, `media.decode_catalog(payload, compressed=None)` and `media.CatalogStream(compressed, patches)`.
 
 `version` is the negotiated ALPN or WebTransport protocol, such as `moqt-18`.
+
+moq-lite-07 (`lite.py`):
+
+- `LiteSession()` holds what one stream needs from others: the track each Subscribe ID names, each track's TRACK_INFO and the announce stream's implicit IDs.
+- `LiteBidi(session).feed(direction, data)` for both halves of a bidirectional stream. Only its opener writes the stream type, and its replies do not repeat it, so one decoder serves both directions: the first to send bytes is the opener. Messages have the same shape as `ControlDecoder`'s, plus `track` (`path/name`).
+- `LiteUni(session, direction).feed(data, keep_payload=None)` and `.finish()` for unidirectional streams: SETUP, announce messages, or a group (`group_header`, one `object` per frame with `object_id` = its position, `group_end`).
 
 ## Wire format points that matter
 
@@ -40,9 +46,17 @@ Data: SUBGROUP_HEADER (every valid type: subgroup ID mode, properties, end of gr
 - `decode_cmaf` returns the box tree with the fields of `ftyp`/`styp`, `mvhd`, `tkhd`, `mdhd` (timescale), `hdlr`, `stsd` (sample entry format, size of video, channels and rate of audio), `mehd`, `trex`, `mfhd`, `tfhd` (including the default sample duration, size and flags and `default-base-is-moof`), `tfdt`, `trun` (per-sample duration, size, flags and composition offset, and whether each sample is a keyframe from `sample_flags`, with the source of each default: trun, first_sample_flags, tfhd or trex), `sidx`, `prft` and the size of `mdat`, plus a summary of the init segment or fragment. Other boxes appear with their type, offset and size only. Pass the `trex` of the init segment so fragments can resolve their defaults.
 - `decode_catalog` returns the JSON as is, or inflated when compressed. moq-dev 0.22's hang publishes `catalog.json` as a compressed track (COMPRESSION = 1, draft-lcurley-moq-flate): each subgroup is one raw DEFLATE stream, sync-flushed per object and without the trailing `00 00 ff ff`. Only a subgroup's first object can be inflated alone; `CatalogStream` keeps the window across a subgroup's objects and applies the JSON Merge Patch deltas (RFC 7396) that follow the first object's snapshot. A relay inflates the track for a peer that did not offer FLATE in SETUP, so the same catalog can be compressed on one hop and plain on the next. `kind` tells a hang catalog (`video`/`audio`) from an MSF one (`tracks`).
 
+## moq-lite-07 points that matter
+
+- Integers are the same leading-ones varint as draft 18 (earlier moq-lite versions use QUIC varints and another FRAME layout, so only 07 is decoded).
+- The opener's messages carry no type (the stream type says what they are: SUBSCRIBE then SUBSCRIBE_UPDATE, TRACK, TRACKS...); replies and announce messages carry a type. Every message has a length, so a field read wrongly cannot desynchronise the stream.
+- A group is named by its start, its frame 0's time in the track's `Timescale`; frames carry no ID. A FRAME's timestamp delta is present except on a stream's frame 0 and when `Timescale` is 0, and its inflated size only when the track is compressed, both known only from the track's TRACK_INFO (or TRACKS_ADD). Until then a group stream is buffered undecoded; the capture retries it when the TRACK_INFO arrives.
+- `ANNOUNCE_START` may copy segments of an earlier announce's path (`Path Base`, `Path Keep`); the full path is rebuilt and reported as `path`.
+- Token values (SETUP `TOKEN`, AUTH) are reported by length only.
+
 ## Left as hex
 
-- Every message, stream and datagram of any version other than draft 18: drafts 20 and 22 are framed (type, 16-bit length, payload hex) and named by moq-dev's message IDs, which are the same in drafts 18 to 22; draft 23 is framed with its varint length; moq-lite and unknown versions are passed through as raw chunks.
+- Every message, stream and datagram of any version other than draft 18: drafts 20 and 22 are framed (type, 16-bit length, payload hex) and named by moq-dev's message IDs, which are the same in drafts 18 to 22; draft 23 is framed with its varint length; moq-lite before 07 and unknown versions are passed through as raw chunks; moq-lite-07 datagrams are only counted, and ROUTE, DEAD and DRAIN (sent only between routing relays) are left as hex.
 - Unknown message types, unknown message parameters and everything after them in the message, and any bytes left over after a message's last field (`trailing_hex`).
 - Unknown properties, unknown setup options, the HOP_PATH parameter and the parameters moq-dev appends to NAMESPACE with the MoQ Cluster extension.
 - Unknown unidirectional stream types and datagram types, which are reported as invalid.

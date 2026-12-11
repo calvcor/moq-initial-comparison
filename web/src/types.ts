@@ -713,6 +713,7 @@ export interface TapGroup {
   last_object: number | null;
   first_t: number;
   captured: boolean;
+  end?: number | null; // moq-lite: fin del grupo (GROUP_END)
 }
 
 export interface TapTrack {
@@ -720,6 +721,7 @@ export interface TapTrack {
   name: string | null;
   namespace: string | null;
   id_timescale: number | null;
+  timescale: number | null; // moq-lite: Timescale del TRACK_INFO
   objects: number;
   groups: TapGroup[];
   first_group: number | null;

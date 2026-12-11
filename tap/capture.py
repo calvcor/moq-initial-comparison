@@ -18,6 +18,7 @@ from typing import Optional
 
 from aioquic.quic.connection import stream_is_unidirectional
 
+import lite as moqlite
 import media
 import moqt
 from tap import Observer, Session
@@ -125,6 +126,7 @@ class Track:
     name: Optional[str] = None
     namespace: Optional[str] = None
     id_timescale: Optional[int] = None
+    timescale: Optional[int] = None  # moq-lite: el del TRACK_INFO (el grupo se nombra por su inicio en esa escala)
     compressed: bool = False
     objects: deque = field(default_factory=lambda: deque(maxlen=MAX_OBJECTS_PER_TRACK))
     groups: dict = field(default_factory=dict)  # grupo -> resumen
@@ -170,6 +172,8 @@ class Capture:
     object_seq: int = 1
     bytes: dict = field(default_factory=lambda: {"down": 0, "up": 0})
     errors: list = field(default_factory=list)
+    lite: Optional[moqlite.LiteSession] = None  # estado de moq-lite-07, si es la versión negociada
+    bidi: dict = field(default_factory=dict)  # moq-lite: stream (id del lado del cliente) -> LiteBidi
 
     def role(self) -> Optional[str]:
         """Publicador si es el del inspector (por su IP), si anuncia o publica, o si el relay le pide pistas; reproductor si
@@ -178,7 +182,7 @@ class Capture:
             return "publisher"
         sent = {m["type"] for m in self.messages if m["dir"] == "down"}
         received = {m["type"] for m in self.messages if m["dir"] == "up"}
-        if any(t.startswith("PUBLISH") or t == "NAMESPACE" for t in sent) or received & {"SUBSCRIBE", "FETCH"}:
+        if any(t.startswith("PUBLISH") or t in ("NAMESPACE", "ANNOUNCE_START") for t in sent) or received & {"SUBSCRIBE", "FETCH"}:
             return "publisher"
         if sent & {"SUBSCRIBE", "FETCH"}:
             return "subscriber"
@@ -238,6 +242,9 @@ class CaptureObserver(Observer):
         if c is None:
             return
         c.bytes[direction] += len(data)
+        if moqlite.is_lite07(c.protocol):
+            self._lite_stream(c, direction, stream_id, uni, data, end)
+            return
         key = (direction, stream_id)
         st = c.streams.get(key)
         version = c.protocol or "moqt-18"
@@ -268,11 +275,57 @@ class CaptureObserver(Observer):
                 except Exception as e:
                     c.errors.append(f"stream {stream_id} ({direction}): {e!r}")
 
+    def _lite_stream(self, c: Capture, direction: str, stream_id: int, uni: bool, data: bytes, end: bool) -> None:
+        """moq-lite-07: los unidireccionales, como en draft 18; los bidireccionales, con un decodificador para sus dos
+        mitades, porque la respuesta no repite el tipo de stream."""
+        if c.lite is None:
+            c.lite = moqlite.LiteSession()
+        try:
+            if uni:
+                key = (direction, stream_id)
+                st = c.streams.get(key)
+                if st is None:
+                    st = c.streams[key] = StreamState(direction, stream_id, uni, moqlite.LiteUni(c.lite, direction))
+                for ev in st.decoder.feed(data, keep_payload=st.keep):
+                    self._data_event(c, st, ev)
+                if end:
+                    c.streams.pop(key, None)
+                    for ev in st.decoder.finish() or []:
+                        self._data_event(c, st, ev)
+                return
+            canonical = stream_id if direction == "down" else c.session.up_to_down.get(stream_id, stream_id)
+            bidi = c.bidi.get(canonical)
+            if bidi is None:
+                bidi = c.bidi[canonical] = moqlite.LiteBidi(c.lite)
+                bidi.ended = set()
+            for m in bidi.feed(direction, data):
+                self._message(c, direction, stream_id, m)
+                if m["type"] in ("TRACK_INFO", "TRACKS_ADD"):
+                    self._lite_retry(c)
+            if end:
+                bidi.ended.add(direction)
+                if len(bidi.ended) == 2:
+                    del c.bidi[canonical]
+        except Exception as e:
+            c.errors.append(f"stream {stream_id} ({direction}): {e!r}")
+            st = c.streams.get((direction, stream_id))
+            if st is not None:
+                st.decoder = _Ignore()
+
+    def _lite_retry(self, c: Capture) -> None:
+        """Grupos que esperaban el TRACK_INFO de su pista para leer sus frames."""
+        for st in list(c.streams.values()):
+            if isinstance(st.decoder, moqlite.LiteUni) and st.decoder.group is not None and st.decoder.info is None:
+                for ev in st.decoder.feed(b"", keep_payload=st.keep):
+                    self._data_event(c, st, ev)
+
     def datagram(self, session: Session, direction: str, data: bytes) -> None:
         c = self.captures.get(session.id)
         if c is None:
             return
         c.bytes[direction] += len(data)
+        if moqlite.is_lite07(c.protocol):
+            return  # los datagramas de moq-lite solo se cuentan
         try:
             ev = moqt.decode_datagram(data, c.protocol or "moqt-18")
         except Exception as e:
@@ -296,7 +349,10 @@ class CaptureObserver(Observer):
         c.messages.append(entry)
         if len(c.messages) > MAX_MESSAGES:
             del c.messages[: len(c.messages) - MAX_MESSAGES]
-        self._learn(c, entry)
+        if c.lite is not None:
+            entry["track"] = m.get("track")
+        else:
+            self._learn(c, entry)
 
     def _learn(self, c: Capture, entry: dict) -> None:
         """Relaciona peticiones, alias y nombres de pista, y el ID_TIMESCALE de cada una.
@@ -346,6 +402,17 @@ class CaptureObserver(Observer):
             st.group = ev.get("group")
             if st.track.id_timescale is not None:
                 st.decoder.id_timescale = st.track.id_timescale
+        elif kind == "group_header" and "frame_start" in ev:
+            # moq-lite: la pista se identifica por su ruta y su nombre (cada suscripción lleva su Subscribe ID)
+            key = ev.get("track") or f"sub:{ev.get('subscribe_id')}"
+            st.track = self._track(c, key)
+            st.track.name = st.track.name or ev.get("name")
+            st.track.namespace = st.track.namespace or ev.get("path")
+            st.group = ev.get("group")
+        elif kind == "group_end":
+            g = st.track.groups.get(ev.get("group")) if st.track else None
+            if g is not None:
+                g["end"] = ev.get("end")
         elif kind == "truncated":
             c.errors.append(f"stream {st.stream_id} ({st.direction}) terminó a mitad de un objeto: {jsonable(ev)}")
         elif kind == "fetch_header":
@@ -366,6 +433,9 @@ class CaptureObserver(Observer):
                 if track.id_timescale is not None:
                     st.decoder.id_timescale = track.id_timescale
             if track is not None:
+                if isinstance(st.decoder, moqlite.LiteUni) and st.decoder.info:
+                    track.timescale = st.decoder.info.get("timescale")
+                    track.compressed = bool(ev.get("compressed"))
                 self._object(c, track, ev, st.direction, st)
 
     def _wants_payload(self, track: Track, group) -> bool:
@@ -438,7 +508,7 @@ class CaptureObserver(Observer):
     def summary(self, c: Capture) -> dict:
         s = c.session
         return {"id": s.id, "path": s.path, "peer": s.peer, "inspector_publisher": bool(s.peer and s.peer in publisher_ips()),
-                "decoded": bool(c.protocol and moqt.draft_number(c.protocol) == 18), "started_ms": c.started_ms, "role": c.role(), "transport": c.transport, "offered": c.offered,
+                "decoded": bool(c.protocol and (moqt.draft_number(c.protocol) == 18 or moqlite.is_lite07(c.protocol))), "started_ms": c.started_ms, "role": c.role(), "transport": c.transport, "offered": c.offered,
                 "protocol": c.protocol, "status": c.status, "origin": c.origin, "user_agent": c.user_agent,
                 "upstream_url": c.upstream_url, "closed": c.closed, "bytes": c.bytes, "messages": len(c.messages),
                 "tracks": len(c.tracks), "errors": c.errors[-5:]}
@@ -447,6 +517,7 @@ class CaptureObserver(Observer):
         out = []
         for t in c.tracks.values():
             out.append({"alias": t.alias, "name": t.name, "namespace": t.namespace, "id_timescale": t.id_timescale,
+                        "timescale": t.timescale,
                         "objects": len(t.objects), "groups": list(t.groups.values())[-200:],
                         "first_group": t.first_group, "capture_next": t.capture_next})
         return out

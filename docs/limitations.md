@@ -102,7 +102,7 @@ The `/inspect` page ([inspection.md](inspection.md)) is for understanding the pr
 - **The tap adds a hop.** Each client talks to the tap and the tap to the relay over a second QUIC connection with its own handshake and congestion control, so timings seen through it are not those of a direct connection; nothing it shows is a measurement.
 - **With raw QUIC (`moqt://`) the tap picks the version**, the client's first offer, before the relay is involved; with WebTransport the relay picks, as without the tap.
 - **The relay sees every inspected client as coming from the server's address.**
-- **Only MoQ Transport draft 18 is decoded**; other drafts and moq-lite are shown as type, length and hex.
+- **Only MoQ Transport draft 18 and moq-lite-07 are decoded**; other drafts and earlier moq-lite versions are shown as type, length and hex.
 
 ## Operational caveats
 
