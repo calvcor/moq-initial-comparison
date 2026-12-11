@@ -3,18 +3,32 @@
   <head>
     <meta charset="UTF-8" />
     <title>Load preview</title>
+    <!-- El mismo diseño que tenía la previsualización dentro de /load: vídeo a la izquierda, controles y datos a la derecha -->
     <style>
-      body { margin: 0; background: #0b0f19; color: #cbd5e1; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
-      #bar { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; padding: 6px 2px; }
-      #bar b { color: #f1f5f9; font-weight: 600; }
-      select { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; border-radius: 4px; font: inherit; }
-      canvas { width: 100%; display: block; background: #000; }
-      .muted { color: #64748b; }
+      html, body { margin: 0; overflow: hidden; background: transparent; color: #e2e8f0; font: 12px ui-sans-serif, system-ui, sans-serif; }
+      #grid { display: grid; gap: 16px; grid-template-columns: 1fr; }
+      @media (min-width: 640px) { #grid { grid-template-columns: 2fr 1fr; } }
+      canvas { width: 100%; aspect-ratio: 16 / 9; display: block; background: #000; border-radius: 8px; }
+      #side > * + * { margin-top: 12px; }
+      label { display: block; }
+      label span { display: block; color: #94a3b8; margin-bottom: 4px; }
+      select { width: 100%; box-sizing: border-box; border-radius: 8px; background: #020617; border: 1px solid #334155; padding: 6px 8px; color: #e2e8f0; font: inherit; }
+      dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+      dt { color: #64748b; }
+      dd { margin: 0; color: #e2e8f0; }
+      p { margin: 0; font-size: 11px; color: #64748b; }
     </style>
   </head>
   <body>
-    <div id="player"></div>
-    <div id="bar"></div>
+    <div id="grid">
+      <div id="video"></div>
+      <div id="side">
+        <label><span data-t="delay"></span><select id="delay"></select></label>
+        <label><span data-t="rendition"></span><select id="rendition"></select></label>
+        <dl id="stats"></dl>
+        <p id="note"></p>
+      </div>
+    </div>
     <script type="module" src="./main.js"></script>
   </body>
 </html>

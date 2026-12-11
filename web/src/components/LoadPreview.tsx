@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { lang, t } from '../lib/i18n';
 
@@ -19,6 +19,17 @@ export const LoadPreview: React.FC<{ relayUrl: string; namespace: string; stream
   streamId,
 }) => {
   const [open, setOpen] = useState(false);
+  // Altura del iframe: la de su contenido, que manda la propia página (web/load-preview/main.js)
+  const [height, setHeight] = useState(360);
+  const frameRef = useRef<HTMLIFrameElement>(null);
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      if (e.origin !== location.origin || e.source !== frameRef.current?.contentWindow) return;
+      if (e.data?.type === 'load-preview-height' && typeof e.data.height === 'number') setHeight(e.data.height);
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
 
   // Solo WebTransport: el navegador no abre QUIC directo (moqt://)
   const browsable = relayUrl.startsWith('https://');
@@ -55,21 +66,15 @@ export const LoadPreview: React.FC<{ relayUrl: string; namespace: string; stream
         </p>
       )}
       {open && (
-        <>
-          <iframe
-            key={`${streamId}|${src}`}
-            src={src}
-            title={t('Previsualización de la emisión de carga', 'Load stream preview')}
-            allow="autoplay; fullscreen"
-            className="w-full aspect-[16/10] rounded-lg border-0 bg-black"
-          />
-          <p className="text-[11px] text-slate-500">
-            {t(
-              'La calidad y las estadísticas del reproductor, en sus propios controles. El timestamp es el del último frame decodificado; en directo debe avanzar. Al reiniciarse la fuente, el reproductor se abre de nuevo y los contadores vuelven a cero. En la consola del iframe, window.loadPreviewPlayer.',
-              'Rendition and player statistics, in its own controls. The timestamp is that of the last decoded frame; live, it must advance. When the source restarts, the player reopens and its counters start from zero. In the iframe console, window.loadPreviewPlayer.',
-            )}
-          </p>
-        </>
+        <iframe
+          ref={frameRef}
+          key={`${streamId}|${src}`}
+          src={src}
+          title={t('Previsualización de la emisión de carga', 'Load stream preview')}
+          allow="autoplay; fullscreen"
+          style={{ height }}
+          className="w-full border-0 bg-transparent"
+        />
       )}
     </section>
   );
