@@ -122,6 +122,7 @@ Results depend on the exact version of each third-party piece (two consecutive r
 | mediasoup | `sfu/package.json` (and `MEDIASOUP_VERSION` in `docker-compose.yml`, which must match) | 3.32.1 |
 | `moq-cli` (publisher) | `server/Dockerfile`, `MOQ_CLI_VERSION` (published release; overridable in `.env`). With `MOQ_CLI_FROM=git`, built from `MOQ_CLI_COMMIT`, reported as `git@<commit>` | 0.14.7; commit `bc64b9c` |
 | `moq-load` (load-branch publisher, [load-testing.md](load-testing.md)) | `server/Dockerfile`, `MOQ_LOAD_CLI_VERSION` (published release). Shown on the load page, not in the dashboard header nor in the CSV | 0.22.3 |
+| `@moq/watch` of the load-page preview | `web/load-preview/package.json` and its `package-lock.json`, independent of `MOQ_WATCH_*`. Shown in the preview, not in the dashboard header nor in the CSV | 0.22.0 |
 | `@moq/watch`, `dashjs` | `web/package.json` and `web/package-lock.json`. With `MOQ_WATCH_FROM=git`, `@moq/watch` and its `@moq/*` dependencies are built from `MOQ_WATCH_COMMIT`, reported as `git@<commit>` (plus `+switching` when patches apply). That mode drops the lockfile, which is why `dashjs` is pinned to an exact version in `package.json` | 0.6.3 (lockfile), dash.js 5.2.1; commit `bc64b9c` |
 | FFmpeg | Debian package of the orchestrator image; not checked for updates | |
 | `vmaf` (QoE only) | `server/Dockerfile`, `VMAF_VERSION`; not shown in the dashboard, stored in each VMAF result | 3.0.0 |

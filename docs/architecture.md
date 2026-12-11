@@ -315,6 +315,7 @@ Nothing updates on its own. Defaults (the variables that override them are in [d
 | MoQ relay | `moqdev/moq-relay:0.17.9`, or built from commit `c19c723` with `MOQ_RELAY_FROM=git` | `docker-compose.yml`, `relay/Dockerfile` |
 | MoQ publisher (moq-cli) | 0.14.7, or built from commit `bc64b9c` with `MOQ_CLI_FROM=git` | `docker-compose.yml`, `server/Dockerfile` |
 | Load-branch publisher (moq-cli as `moq-load`) | 0.22.3 | `docker-compose.yml`, `server/Dockerfile` |
+| Load-page preview player (`@moq/watch`) | 0.22.0 | `web/load-preview/package-lock.json` |
 | `@moq/watch` | 0.6.3 (npm lockfile), or built from commit `bc64b9c` with `MOQ_WATCH_FROM=git` | `web/package-lock.json`, `web/Dockerfile` |
 | dash.js | 5.2.1 | `web/package.json` (exact) |
 | mediasoup | 3.32.1 | `sfu/package.json`, `sfu/package-lock.json` |
@@ -385,6 +386,7 @@ moq-initial-comparison/
 └── web/
     ├── Dockerfile                # Vite build + nginx with COOP/COEP; optional @moq/watch from git
     ├── patches/                  # Patches applied to @moq/watch built from git
+    ├── load-preview/             # Load-page preview at /load-preview/: its own published @moq/watch (load-testing.md)
     └── src/
         ├── App.tsx               # Global state, sample log, CSV export
         ├── main.tsx              # Dashboard or, at /campaign, the campaigns page

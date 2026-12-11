@@ -1,0 +1,20 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <title>Load preview</title>
+    <style>
+      body { margin: 0; background: #0b0f19; color: #cbd5e1; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+      #bar { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; padding: 6px 2px; }
+      #bar b { color: #f1f5f9; font-weight: 600; }
+      select { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; border-radius: 4px; font: inherit; }
+      canvas { width: 100%; display: block; background: #000; }
+      .muted { color: #64748b; }
+    </style>
+  </head>
+  <body>
+    <div id="player"></div>
+    <div id="bar"></div>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

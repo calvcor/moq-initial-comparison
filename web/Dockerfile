@@ -124,6 +124,10 @@ RUN set -e; \
 
 COPY . .
 RUN npm run build
+# Previsualización de la rama de carga (load-preview/): página aparte con su propio @moq/watch publicado, de la familia
+# de los relays externos, fijado en su package-lock.json e independiente de MOQ_WATCH_*. Va dentro de dist/, en
+# /load-preview/, después de la web principal (que vacía dist/ al construirse).
+RUN cd load-preview && npm ci && npm run build
 
 FROM nginx:alpine
 

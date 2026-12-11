@@ -1,4 +1,5 @@
 # Lo instala y lo construye la imagen; copiar el del anfitrión pisaría lo instalado dentro
 node_modules
 dist
+load-preview/node_modules
 moq-pkgs
