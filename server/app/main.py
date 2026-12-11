@@ -768,14 +768,14 @@ def set_network(profile: NetworkProfile):
     logger.info(f"Perfil de red aplicado: {profile.model_dump()}")
     return result
 
-def launch(name: str, cmd: str, log: str, env: Optional[dict] = None):
+def launch(name: str, cmd: str, log: str, env: Optional[dict] = None, append: bool = False):
     processes[name] = subprocess.Popen(
         cmd,
         shell=True,
         env=env,
         preexec_fn=os.setsid,
         stdout=subprocess.DEVNULL,
-        stderr=open(log, "w")
+        stderr=open(log, "a" if append else "w")
     )
 
 def frag_options(frag_duration: float) -> str:
@@ -893,9 +893,19 @@ def start_rtc():
     started_at["rtc"] = time.time()
     stream_ids["rtc"] = int(started_at["rtc"] * 1000)
 
-def start_load():
-    """Rama de las pruebas de carga: lee UDP 5006 y publica en el relay externo con moq-cli (load.py)."""
-    kill_proc(processes.get("load_pipeline"))
+LOAD_LOG = "/tmp/ffmpeg_load.log"
+# Tope del log de la rama de carga, que se conserva entre relanzamientos del supervisor
+LOAD_LOG_MAX = 4 * 1024 * 1024
+
+def start_load(relaunch: bool = False):
+    """Rama de las pruebas de carga: lee UDP 5006 y publica en el relay externo con moq-cli (load.py).
+
+    relaunch: la relanza el supervisor tras una caída. Entonces el log se conserva (para ver por qué cayó) y se marca
+    el relanzamiento; en un arranque normal se empieza un log nuevo.
+    """
+    previous = processes.get("load_pipeline")
+    exit_code = previous.poll() if previous else None
+    kill_proc(previous)
     trace.frame_log.reset("load")
     config = load.state.config
     if not config.relay_url:
@@ -903,7 +913,12 @@ def start_load():
         return
     cmd = load.command(TSGATE, config, current_config.stream_audio, PROBE_S)
     logger.info(f"Iniciando la rama de carga hacia {config.relay_url} (namespace {config.namespace})...")
-    launch("load_pipeline", cmd, "/tmp/ffmpeg_load.log", load.cli_env())
+    append = relaunch and os.path.exists(LOAD_LOG) and os.path.getsize(LOAD_LOG) < LOAD_LOG_MAX
+    if append:
+        with open(LOAD_LOG, "a") as f:
+            f.write(f"\n===== {time.strftime('%H:%M:%S')} relanzada por el supervisor "
+                    f"(la anterior terminó con código {exit_code}) =====\n")
+    launch("load_pipeline", cmd, LOAD_LOG, load.cli_env(), append=append)
     started_at["load"] = time.time()
     stream_ids["load"] = int(started_at["load"] * 1000)
 
@@ -1004,7 +1019,7 @@ def load_view() -> dict:
         "publisher": versions.installed.get("moq_cli"),
         "stream": {"renditions": [r.model_dump() for r in current_config.renditions], "audio": current_config.stream_audio,
                    "fps": current_config.fps, "gop_size": current_config.gop_size, "source": current_config.source},
-        "log": load.log_tail("/tmp/ffmpeg_load.log"),
+        "log": load.log_tail(LOAD_LOG),
     }
 
 @app.get("/api/load")
@@ -1620,7 +1635,7 @@ def supervise():
                     if load.state.config.relay_url and not alive("load_pipeline") and now - started_at["load"] > BACKOFF_S:
                         logger.warning("Supervisor: rama de carga caída; se relanza")
                         restarts["load"] += 1
-                        start_load()
+                        start_load(relaunch=True)
                     continue
                 # DASH colgado: el proceso vive pero lleva varios segmentos sin publicar nada en el origen
                 dash_silence = max(10.0, 3 * current_config.seg_duration)

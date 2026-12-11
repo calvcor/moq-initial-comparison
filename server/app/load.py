@@ -115,7 +115,12 @@ def command(tsgate: str, config: LoadConfig, audio: bool, probe_s: float) -> str
         f"moq --connect '{config.relay_url}' --connect-version {CONNECT_VERSION} "
         f"--broadcast '{config.namespace}' import fmp4 --cmaf"
     )
-    return f"python3 -u {tsgate} {LOAD_PORT} load | {remux} | {publisher}"
+    # Cada etapa anota en el log su código de salida al terminar (a stderr: stdout es el flujo), para saber cuál cae
+    # primero cuando el supervisor relanza la rama
+    def stage(label: str, cmd: str) -> str:
+        return f'{{ {cmd}; rc=$?; echo "[rama de carga] {label} terminó con código $rc" >&2; exit $rc; }}'
+    return " | ".join([stage("compuerta", f"python3 -u {tsgate} {LOAD_PORT} load"), stage("FFmpeg", remux),
+                       stage("moq-cli", publisher)])
 
 
 def cli_env() -> dict:
@@ -142,13 +147,13 @@ def cmaf_supported() -> bool:
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 
-def log_tail(path: str, lines: int = 30) -> list[str]:
+def log_tail(path: str, lines: int = 300) -> list[str]:
     """Últimas líneas del log de la rama (compuerta, FFmpeg y moq-cli), para ver por qué no publica."""
     try:
         with open(path, "rb") as f:
             f.seek(0, os.SEEK_END)
             size = f.tell()
-            f.seek(max(0, size - 16384))
+            f.seek(max(0, size - 131072))
             text = f.read().decode("utf-8", "replace")
     except OSError:
         return []

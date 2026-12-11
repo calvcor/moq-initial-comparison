@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, Gauge, Play, Save, Square } from 'lucide-react';
 import { SettingsButton, SettingsModal } from './SettingsModal';
 import type { LoadConfig, LoadState } from '../types';
@@ -8,6 +8,29 @@ import { locale, t } from '../lib/i18n';
 // que se publica la emisión, y arrancarla o pararla. En modo carga solo corre esa rama; DASH, MoQ y WebRTC se paran.
 
 const POLL_MS = 2000;
+
+// Log desplazable: sigue el final mientras se está en él; si se sube para leer, se queda donde está
+function LogView({ lines }: { lines: string[] }) {
+  const ref = useRef<HTMLPreElement>(null);
+  const atBottom = useRef(true);
+  const text = lines.join('\n');
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el && atBottom.current) el.scrollTop = el.scrollHeight;
+  }, [text]);
+  return (
+    <pre
+      ref={ref}
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
+      }}
+      className="h-96 overflow-auto rounded-lg bg-slate-950 border border-slate-800 p-3 text-[11px] leading-relaxed text-slate-300 whitespace-pre-wrap"
+    >
+      {text || t('(vacío)', '(empty)')}
+    </pre>
+  );
+}
 
 async function apiError(res: Response): Promise<string> {
   try {
@@ -239,9 +262,13 @@ export const LoadCampaignPage: React.FC = () => {
 
         <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-2">
           <h3 className="text-sm font-semibold text-white">{t('Log de la rama de carga', 'Load branch log')}</h3>
-          <pre className="max-h-72 overflow-auto rounded-lg bg-slate-950 border border-slate-800 p-3 text-[11px] leading-relaxed text-slate-300 whitespace-pre-wrap">
-            {state?.log.length ? state.log.join('\n') : t('(vacío)', '(empty)')}
-          </pre>
+          <p className="text-[11px] text-slate-500">
+            {t(
+              'Se conserva entre los relanzamientos del supervisor, que se marcan con una línea «=====»; al iniciar la fuente empieza de nuevo. Si te desplazas hacia arriba, no salta al final.',
+              'Kept across supervisor relaunches, which are marked with a "=====" line; starting the source begins a new one. Scrolled up, it does not jump to the end.',
+            )}
+          </p>
+          <LogView lines={state?.log ?? []} />
         </section>
       </div>
     </div>
