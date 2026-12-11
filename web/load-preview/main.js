@@ -15,6 +15,11 @@ watch.setAttribute('url', q.get('relay') ?? '')
 watch.setAttribute('name', q.get('name') ?? '')
 watch.setAttribute('muted', '')
 watch.setAttribute('follow', '')
+// Solo MoQ Transport draft 18, como el publicador: así el relay no puede negociar moq-lite y todos los relays se miran
+// con el mismo protocolo. Con moq-lite (el de moq-dev lo ofrece) el reproductor recibe la estimación de ancho de banda
+// del relay (PROBE) y elige calidad con ella; por moq-transport no hay PROBE y solo cuenta el tamaño en pantalla.
+const VERSIONS = 'moq-transport-18'
+watch.setAttribute('versions', VERSIONS)
 watch.append(document.createElement('canvas'))
 document.getElementById('video').append(watch)
 window.loadPreviewPlayer = watch
@@ -77,6 +82,7 @@ setInterval(() => {
   if (s) prev = { late: s.late, at: now }
   const rows = [
     [t('Conexión', 'Connection'), peek(watch.connection?.status) ?? '--'],
+    [t('Versión ofrecida', 'Offered version'), VERSIONS],
     [t('Calidad', 'Rendition'), `${config?.codedHeight ? `${config.codedHeight}p` : '--'} ${track ? `(${track})` : ''}`],
     [t('Estimación del relay', 'Relay estimate'), estimate ? `${Math.round(estimate / 1000)} kbit/s` : '--'],
     [t('Retardo aplicado', 'Applied delay'), delayNow?.asMillis ? `${fmt(delayNow.asMillis())} ms` : '--'],
