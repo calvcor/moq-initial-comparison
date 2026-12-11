@@ -1,27 +1,38 @@
-// Previsualización de la emisión de carga (docs/load-testing.md), con un <moq-watch> publicado de la familia de los
+// Previsualización de la emisión de carga (docs/load-testing.md), con un @moq/watch publicado de la familia de los
 // relays externos y del publicador, independiente del de la comparación. La página /load la abre en un iframe con los
 // parámetros relay, name y lang (es|en), y ajusta la altura del iframe a la que le manda esta página.
 // No mide latencia glass-to-glass: muestra lo que dice el propio reproductor, incluido el timestamp del último frame
 // decodificado, para ver si el publicador, el relay y el reproductor reconstruyen bien los tiempos.
-import '@moq/watch/element'
-import { Duration } from '@moq/clock'
+// Se monta con Player y Connection, no con el elemento <moq-watch>: el elemento limita la calidad al tamaño del vídeo
+// en pantalla (× devicePixelRatio) y aquí se quiere poder ver cualquier calidad que el reproductor elija.
+import { Player, Net, Signals, Clock } from '@moq/watch'
 
 const q = new URLSearchParams(location.search)
 const es = q.get('lang') !== 'en'
 const t = (spanish, english) => (es ? spanish : english)
 
-const watch = document.createElement('moq-watch')
-watch.setAttribute('url', q.get('relay') ?? '')
-watch.setAttribute('name', q.get('name') ?? '')
-watch.setAttribute('muted', '')
-watch.setAttribute('follow', '')
 // Solo MoQ Transport draft 18, como el publicador: así el relay no puede negociar moq-lite y todos los relays se miran
 // con el mismo protocolo. Con moq-lite (el de moq-dev lo ofrece) el reproductor recibe la estimación de ancho de banda
-// del relay (PROBE) y elige calidad con ella; por moq-transport no hay PROBE y solo cuenta el tamaño en pantalla.
+// del relay (PROBE) y elige calidad con ella; por moq-transport no hay PROBE.
 const VERSIONS = 'moq-transport-18'
-watch.setAttribute('versions', VERSIONS)
-watch.append(document.createElement('canvas'))
-document.getElementById('video').append(watch)
+
+const canvas = document.createElement('canvas')
+document.getElementById('video').append(canvas)
+const delaySignal = new Signals.Signal('auto')
+const targetSignal = new Signals.Signal(undefined)
+const connection = new Net.Connection({ url: new URL(q.get('relay') ?? ''), versions: [VERSIONS], enabled: true })
+const player = new Player({
+  origin: connection.origin,
+  enabled: true,
+  name: Net.Path.from(q.get('name') ?? ''),
+  follow: true,
+  paused: false,
+  delay: delaySignal,
+  video: { target: targetSignal, canvas },
+  audio: { muted: true, volume: 0 },
+  viewer: { viewers: connection.viewers },
+})
+const watch = { connection, player, video: player.video, sync: player.sync }
 window.loadPreviewPlayer = watch
 
 const labels = { delay: t('Latencia objetivo', 'Target latency'), rendition: t('Calidad', 'Rendition') }
@@ -36,13 +47,13 @@ const delay = document.getElementById('delay')
 for (const ms of [0, 250, 500, 1000, 2000]) delay.append(new Option(ms ? `${ms} ms` : 'auto', String(ms)))
 delay.onchange = () => {
   const ms = Number(delay.value)
-  watch.delay = ms ? Duration.millis(ms) : 'auto'
+  delaySignal.set(ms ? Clock.Duration.millis(ms) : 'auto')
 }
 
 // Calidad: auto o una de las del catálogo
 const rendition = document.getElementById('rendition')
 rendition.append(new Option('auto', ''))
-rendition.onchange = () => watch.controls.video.target.set(rendition.value ? { name: rendition.value } : undefined)
+rendition.onchange = () => targetSignal.set(rendition.value ? { name: rendition.value } : undefined)
 let known = ''
 
 const peek = (signal) => {
