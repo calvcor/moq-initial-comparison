@@ -1,0 +1,27 @@
+[package]
+name = "moq-loadgen"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Suscriptores vacíos para cargar un relay MoQ con la emisión del banco (docs/load-testing.md)"
+
+# moq-net, moq-tokio y hang fijados a los de moq-cli 0.22.3, el publicador de la rama de carga (`moq-load`):
+# la misma familia que los relays externos y el reproductor de la previsualización.
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+hang = { version = "=0.22.2", features = ["async"] }
+kio = { version = "=0.7.2", features = ["runtime"] }
+libc = "0.2"
+moq-net = "=0.22.2"
+moq-tokio = "=0.22.2"
+rand = "0.10.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.48", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+
+[profile.release]
+debug = 1

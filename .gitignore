@@ -26,3 +26,6 @@ dist/
 CLAUDE.local.md
 # Historia del desarrollo con fechas y copias de la documentación anterior: solo en local
 local/
+
+# Generador de carga (Rust)
+loadgen/target/
