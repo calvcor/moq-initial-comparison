@@ -473,36 +473,57 @@ const Empty: React.FC<{ children: React.ReactNode }> = ({ children }) => (
 const LegCard: React.FC<{ s: TapSession; selected: boolean; onSelect: (id: number) => void }> = ({ s, selected, onSelect }) => {
   const messages = useJson<TapMessage[]>(s.decoded ? `/api/inspect/tap/sessions/${s.id}/messages?since=0` : null, 5000);
   const offered = versionList(s.offered);
+  const client = implementation(messages, 'down');
+  const relay = implementation(messages, 'up');
   return (
-    <button onClick={() => onSelect(s.id)} className={`w-full rounded-lg border p-3 text-left space-y-2 ${selected ? 'border-indigo-400 bg-indigo-900/40' : 'border-slate-700 bg-slate-950/40 hover:border-indigo-500'}`}>
-      <div className="flex items-center gap-2">
-        <span className="text-slate-300">
-          #{s.id} {roleLabel(s.role, s.decoded)}
+    <button
+      onClick={() => onSelect(s.id)}
+      className={`w-full rounded-lg border px-3 py-2 text-left space-y-1 ${selected ? 'border-indigo-400 bg-indigo-900/40' : 'border-slate-700 bg-slate-950/40 hover:border-indigo-500'}`}
+    >
+      <div className="flex items-center gap-2 min-w-0">
+        <span className="text-slate-500 font-mono">#{s.id}</span>
+        <span className="font-semibold text-slate-100 truncate">{roleLabel(s.role, s.decoded)}</span>
+        <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-300">
+          {s.protocol ?? '?'}
         </span>
-        <span className="text-slate-500">· {s.transport === 'quic' ? 'QUIC' : 'WebTransport'}</span>
-        <span className="ml-auto rounded bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 font-mono font-semibold text-emerald-300">{s.protocol ?? '?'}</span>
       </div>
-      <div className="flex flex-wrap gap-1">
-        <span className="text-slate-500 mr-1">{t('ofrecía', 'offered')}</span>
-        {offered.map((v) => (
-          <span key={v} className={`rounded px-1.5 py-0.5 font-mono text-[11px] ${v === s.protocol ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-800 text-slate-400'}`}>
-            {v}
-          </span>
-        ))}
-        {!offered.length && <span className="text-slate-500">--</span>}
+      <div className="text-[11px] text-slate-500">
+        {s.transport === 'quic' ? 'QUIC' : 'WebTransport'}
+        {offered.length > 0 && (
+          <>
+            {' · '}
+            {t('ofrecía', 'offered')}{' '}
+            {offered.map((v, i) => (
+              <React.Fragment key={v}>
+                {i > 0 && ', '}
+                <span className={`font-mono ${v === s.protocol ? 'text-emerald-300' : 'text-slate-400'}`}>{v}</span>
+              </React.Fragment>
+            ))}
+          </>
+        )}
       </div>
-      {s.decoded ? (
-        <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 text-[11px]">
-          <span className="text-slate-500">{t('cliente', 'client')}</span>
-          <span className="font-mono text-slate-300 break-words">{implementation(messages, 'down') ?? '--'}</span>
-          <span className="text-slate-500">relay</span>
-          <span className="font-mono text-slate-300 break-words">{implementation(messages, 'up') ?? '--'}</span>
-        </div>
-      ) : (
-        <div className="text-[11px] text-amber-300/90">
-          {t('Esta versión no se decodifica: solo se cuentan los bytes.', 'This version is not decoded: only bytes are counted.')}
-        </div>
-      )}
+      {s.decoded
+        ? (client || relay) && (
+            <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 text-[11px]">
+              {client && (
+                <>
+                  <span className="text-slate-500">{t('cliente', 'client')}</span>
+                  <span className="font-mono text-slate-300 truncate" title={client}>{client}</span>
+                </>
+              )}
+              {relay && (
+                <>
+                  <span className="text-slate-500">relay</span>
+                  <span className="font-mono text-slate-300 truncate" title={relay}>{relay}</span>
+                </>
+              )}
+            </div>
+          )
+        : (
+          <div className="text-[11px] text-amber-300/90">
+            {t('Esta versión no se decodifica: solo se cuentan los bytes.', 'This version is not decoded: only bytes are counted.')}
+          </div>
+        )}
     </button>
   );
 };
