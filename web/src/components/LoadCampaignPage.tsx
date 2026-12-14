@@ -2,12 +2,13 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, Gauge, Play, Save, Square } from 'lucide-react';
 import { SettingsButton, SettingsModal } from './SettingsModal';
 import { LoadPreview } from './LoadPreview';
+import { LoadAgentsPanel } from './LoadAgentsPanel';
 import type { LoadConfig, LoadState } from '../types';
 import { locale, t } from '../lib/i18n';
 
 // Página de campañas de carga (/load; docs/load-testing.md). Por ahora la fuente de carga (el relay externo en el
-// que se publica la emisión, y arrancarla o pararla) y una previsualización con @moq/watch. En modo carga solo corre
-// esa rama; DASH, MoQ y WebRTC se paran.
+// que se publica la emisión, y arrancarla o pararla), los generadores de carga con N a mano y una previsualización con
+// @moq/watch. En modo carga solo corre esa rama; DASH, MoQ y WebRTC se paran.
 
 const POLL_MS = 2000;
 
@@ -229,6 +230,15 @@ export const LoadCampaignPage: React.FC = () => {
 
           {error && <div className="px-3 py-2 rounded-lg border border-rose-500/40 bg-rose-950/40 text-xs text-rose-200">{error}</div>}
         </section>
+
+        {state && (
+          <LoadAgentsPanel
+            agents={state.agents}
+            publishing={publishing}
+            onChange={(agents) => setState((prev) => (prev ? { ...prev, agents } : prev))}
+            apiError={apiError}
+          />
+        )}
 
         {/* Con la configuración guardada (la que usa el publicador), no con la del formulario sin guardar */}
         {state?.config.relay_url ? (

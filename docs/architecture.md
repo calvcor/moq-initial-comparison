@@ -317,6 +317,7 @@ Nothing updates on its own. Defaults (the variables that override them are in [d
 | MoQ publisher (moq-cli) | 0.14.7, or built from commit `bc64b9c` with `MOQ_CLI_FROM=git` | `docker-compose.yml`, `server/Dockerfile` |
 | Load-branch publisher (moq-cli as `moq-load`) | 0.22.3 | `docker-compose.yml`, `server/Dockerfile` |
 | Load-page preview player (`@moq/watch`) | 0.22.0 | `web/load-preview/package-lock.json` |
+| Load generator (`moq-loadgen`: `moq-net`, `moq-tokio`, `hang`) | 0.22.2 | `loadgen/Cargo.toml`, `loadgen/Cargo.lock` |
 | `@moq/watch` | 0.6.3 (npm lockfile), or built from commit `bc64b9c` with `MOQ_WATCH_FROM=git` | `web/package-lock.json`, `web/Dockerfile` |
 | dash.js | 5.2.1 | `web/package.json` (exact) |
 | mediasoup | 3.32.1 | `sfu/package.json`, `sfu/package-lock.json` |
@@ -359,19 +360,21 @@ moq-initial-comparison/
 ├── sfu/
 │   ├── Dockerfile
 │   └── server.mjs                # mediasoup application: RTP ingest and WebSocket signalling
+├── loadgen/                      # moq-loadgen (Rust): empty viewers against an external relay (load-testing.md)
 ├── scripts/
-│   ├── campaign-worker.mjs       # Campaign worker in headless Chrome
+│   ├── campaign-worker.mjs       # Campaign worker in headless Chrome; with --role loadgen, a load-generator agent
 │   ├── deploy.sh                 # Updates a server over SSH (git bundle, rebuilds what changed)
-│   ├── install-worker.sh         # Installer of an independent worker
+│   ├── install-worker.sh         # Installer of an independent worker or a load generator
 │   └── l2a-units-experiment.mjs  # Declared dash.js L2A experiment, outside the dashboard
 ├── server/
-│   ├── Dockerfile                # Orchestrator: Python, FFmpeg, moq-cli, vmaf
+│   ├── Dockerfile                # Orchestrator: Python, FFmpeg, moq-cli, vmaf, and the moq-loadgen it serves
 │   ├── requirements.txt
 │   └── app/
 │       ├── main.py               # Control API, process lifecycle, supervisor
 │       ├── source.py             # Source video download
 │       ├── tsgate.py             # MPEG-TS gate: IDR start, continuity, frame times
 │       ├── load.py               # Load-testing branch: stream mode, external relay, publisher command
+│       ├── loadagents.py         # Load generators: registry, heartbeat, desired state, split of N
 │       ├── origin.py             # In-memory LL-DASH origin, AST calibration, UTCTiming rewrite
 │       ├── rtprelay.py           # RTP relay to mediasoup, optional pacer
 │       ├── trace.py              # Per-frame stage times for the latency breakdown

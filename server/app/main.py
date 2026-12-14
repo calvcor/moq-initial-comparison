@@ -14,9 +14,10 @@ import requests
 from pydantic import BaseModel, Field, model_validator
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import PlainTextResponse, Response
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 
 from . import i18n, inspector, load, moqauth, qoe, source, trace, versions
+from .loadagents import Heartbeat as LoadAgentBeat, LoadTarget, agents as load_agents, BINARY as LOADGEN_BINARY
 from .campaign import WORKER_NAME, campaigns
 from . import compare as campaign_compare
 from . import analysis as campaign_analysis
@@ -1038,6 +1039,7 @@ def load_view() -> dict:
         "stream": {"renditions": [r.model_dump() for r in current_config.renditions], "audio": current_config.stream_audio,
                    "fps": current_config.fps, "gop_size": current_config.gop_size, "source": current_config.source},
         "log": load.log_tail(LOAD_LOG),
+        "agents": load_agents.view(),
     }
 
 @app.get("/api/load")
@@ -1084,6 +1086,54 @@ def post_load_start(config: Optional[load.LoadConfig] = None):
     logger.info(f"Modo carga: publicando en {config.relay_url}")
     return load_view()
 
+# --- Generadores de carga (agentes con moq-loadgen; docs/load-testing.md) ---
+
+@app.post("/api/load/agents/heartbeat")
+def load_agent_heartbeat(beat: LoadAgentBeat, request: Request):
+    """El agente sube las líneas de su moq-loadgen y recibe lo que debe generar y la versión del binario."""
+    return load_agents.heartbeat(beat, client_ip(request))
+
+@app.get("/api/load/agents")
+def get_load_agents():
+    return load_agents.view()
+
+@app.put("/api/load/agents/target")
+def put_load_target(target: LoadTarget):
+    """Total de espectadores y modelo de calidades; los generadores elegidos se reparten N a partes iguales."""
+    if target.active and not (load.state.active and alive("load_pipeline")):
+        raise HTTPException(status_code=409, detail="La rama de carga no está publicando: arráncala antes de generar carga")
+    try:
+        load_agents.set_target(target)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=f"Generador desconocido: {e}")
+    return load_agents.view()
+
+@app.get("/api/load/agents/{name}/reports")
+def get_load_agent_reports(name: str):
+    """Los últimos informes por segundo de un generador (hasta 2 min)."""
+    try:
+        return load_agents.reports(name)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"Generador desconocido: {name}")
+
+@app.delete("/api/load/agents/{name}")
+def delete_load_agent(name: str):
+    try:
+        load_agents.forget(name)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"Generador desconocido: {name}")
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return load_agents.view()
+
+@app.get("/api/load/agents/binary")
+def get_loadgen_binary():
+    """El moq-loadgen de la imagen (Linux, la arquitectura del servidor), para que los agentes lo descarguen."""
+    if not load_agents.binary.get("available"):
+        raise HTTPException(status_code=404, detail="La imagen no tiene moq-loadgen: reconstruye el orquestador")
+    return FileResponse(LOADGEN_BINARY, media_type="application/octet-stream", filename="moq-loadgen",
+                        headers={"X-Loadgen-Version": load_agents.binary["version"]})
+
 @app.post("/api/load/stop")
 def post_load_stop():
     """Sale del modo carga y para la emisión entera, fuente incluida. Las otras ramas vuelven con POST /api/start.
@@ -1096,6 +1146,8 @@ def post_load_stop():
         load.state.active = False
         load.state.save()
         stop_pipeline()
+    # Sin emisión no hay carga que generar; al volver al modo carga hay que aplicarla otra vez
+    load_agents.stop()
     logger.info("Modo carga terminado: emisión detenida")
     return load_view()
 
@@ -1976,6 +2028,8 @@ def on_startup():
     campaigns.stop_stream = stop_pipeline
     campaigns.snapshot = campaign_snapshot
     campaigns.load()
+    load_agents.load_config = lambda: load.state.config.model_dump()
+    load_agents.load_publishing = lambda: load.state.active and alive("load_pipeline")
     campaigns.read_counters = lambda: (router_call() or {}).get("stats")
     campaigns.read_source_lag = lambda from_ms, to_ms: trace.frame_log.source_lag(from_ms, to_ms) if alive("master_source") else None
     threading.Thread(target=campaigns.scheduler, daemon=True).start()

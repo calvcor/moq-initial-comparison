@@ -93,6 +93,21 @@ RUN set -e; \
     rm -rf /tmp/moq*; \
     mkdir -p /usr/local/share && printf '%s' "${VER}" > /usr/local/share/moq-load-cli-build
 
+# Generador de carga (loadgen/ en la raíz del repositorio, contexto adicional `loadgen` en docker-compose.yml). Lo sirve el
+# orquestador a los agentes generadores (docs/load-testing.md), que corren en otras máquinas: estático con musl, para
+# que funcione en cualquier distribución sin depender de su glibc, y sin símbolos (se descarga). La arquitectura es la
+# del servidor
+FROM rust:1.98.1-bookworm AS loadgen
+RUN apt-get update && apt-get install -y --no-install-recommends musl-tools \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=loadgen-src . /src
+# Las fuentes se tocan antes: con el target en caché, cargo no ve que han cambiado (COPY no les da una fecha nueva)
+RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/target-loadgen \
+    set -e; TRIPLE="$(uname -m)-unknown-linux-musl"; rustup target add "$TRIPLE"; \
+    cd /src && find src -type f -exec touch {} + && CARGO_TARGET_DIR=/target-loadgen CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=true cargo build --release --locked --target "$TRIPLE" && \
+    install -m 755 "/target-loadgen/$TRIPLE/release/moq-loadgen" /usr/local/bin/moq-loadgen && \
+    mkdir -p /usr/local/share && grep -m1 '^version' Cargo.toml | cut -d'"' -f2 > /usr/local/share/moq-loadgen-build
+
 FROM python:3.12-slim
 
 # Instalar FFmpeg, fuentes tipográficas para drawtext, openssl, ca-certificates y tar
@@ -114,6 +129,8 @@ COPY --from=moqcli-load /usr/local/bin/moq-load /usr/local/bin/moq-load
 COPY --from=moqcli-load /usr/local/share/moq-load-cli-build /usr/local/share/moq-load-cli-build
 
 COPY --from=vmaf /usr/local/bin/vmaf /usr/local/bin/vmaf
+COPY --from=loadgen /usr/local/bin/moq-loadgen /usr/local/bin/moq-loadgen
+COPY --from=loadgen /usr/local/share/moq-loadgen-build /usr/local/share/moq-loadgen-build
 
 WORKDIR /app
 

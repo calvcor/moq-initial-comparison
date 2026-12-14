@@ -22,12 +22,19 @@
 // Un trabajador independiente abre Chrome headless y lo relanza en el modo que pida la campaña: headless o
 // ventana en quiosco (--kiosk, a pantalla completa y sin barras). Para la ventana hace falta pantalla: en macOS
 // la hay siempre; en Linux, la de DISPLAY (o WAYLAND_DISPLAY), p. ej. un Xvfb en el LXC. Lo anuncia al servidor.
+// --role loadgen: generador de carga (docs/load-testing.md) en vez de trabajador de campañas. No abre Chrome: descarga
+// del orquestador el binario moq-loadgen (cuando cambia su versión), late cada segundo en /api/load/agents/heartbeat
+// con las líneas JSON del binario y le pasa por su entrada estándar lo que el orquestador quiere que genere (flujos,
+// modelo de calidades). Necesita --name. --loadgen-bin RUTA usa un binario local en vez del del orquestador (p. ej. en
+// macOS, para el que no se sirve ninguno). Sin orquestador durante 10 s, cierra los flujos.
 // Necesita Node 22 (WebSocket y fetch globales). En macOS impide que el equipo se duerma mientras corre.
 // Ctrl+C cierra Chrome y borra su perfil desechable.
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpus, homedir, tmpdir, totalmem } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { randomBytes } from 'node:crypto';
 
 const args = Object.fromEntries(
   process.argv.slice(2).reduce((pairs, arg, i, all) => {
@@ -40,6 +47,9 @@ const PORT = Number(args.port || 9400);
 const NAME = typeof args.name === 'string' ? args.name : null;
 if (NAME && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(NAME)) throw new Error(`--name no válido: ${NAME}`);
 const SOFTWARE_DECODE = !!args['software-decode'];
+const ROLE = args.role === undefined ? 'probe' : String(args.role);
+if (!['probe', 'loadgen'].includes(ROLE)) throw new Error(`--role no válido: ${ROLE} (probe o loadgen)`);
+if (ROLE === 'loadgen' && !NAME) throw new Error('--role loadgen necesita --name');
 // Hay pantalla donde abrir una ventana
 const HAS_DISPLAY = process.platform === 'darwin' || !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
 // Modo de Chrome del trabajador independiente: headless al empezar, y el que pida la campaña después
@@ -70,8 +80,17 @@ let stopping = false;
 // La pestaña ha desaparecido con Chrome vivo (/json sin páginas). Recargar no sirve: se relanza
 let pageLost = false;
 
+// Generador de carga (--role loadgen): el moq-loadgen en marcha
+let loadgen = null;
+
 function cleanup() {
   stopping = true;
+  if (loadgen && loadgen.exitCode === null && loadgen.signalCode === null) {
+    // Sin agente no hay quien lo controle: fuera, aunque también terminaría solo al cerrarse su entrada estándar
+    try {
+      loadgen.kill('SIGKILL');
+    } catch {}
+  }
   try {
     ws?.close();
   } catch {}
@@ -95,7 +114,7 @@ function cleanup() {
 }
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
-    log('Cerrando Chrome y saliendo');
+    log(ROLE === 'loadgen' ? 'Cerrando moq-loadgen y saliendo' : 'Cerrando Chrome y saliendo');
     cleanup();
     setTimeout(() => process.exit(0), 2500);
   });
@@ -313,7 +332,171 @@ async function main() {
   }
 }
 
-main().catch((e) => {
+// --- Generador de carga (--role loadgen) ---
+
+const LOADGEN_DIR = typeof args['loadgen-dir'] === 'string' ? args['loadgen-dir'] : join(homedir(), '.moq-loadgen');
+const LOADGEN_BIN = typeof args['loadgen-bin'] === 'string' ? args['loadgen-bin'] : null;
+const BEAT_MS = 1000;
+// Sin respuesta del orquestador durante este tiempo, se cierran los flujos: nadie los controla ni los mide
+const ORPHAN_MS = 10_000;
+// Líneas pendientes de subir como mucho (si el orquestador no responde, se pierden las más viejas)
+const MAX_PENDING = 600;
+
+async function loadgenMain() {
+  const agentId = randomBytes(8).toString('hex');
+  const pending = [];
+  const push = (line) => {
+    pending.push(line);
+    if (pending.length > MAX_PENDING) pending.splice(0, pending.length - MAX_PENDING);
+  };
+  let binPath = LOADGEN_BIN;
+  let binVersion = LOADGEN_BIN ? 'local' : null;
+  let binStatus = LOADGEN_BIN ? 'local' : 'waiting';
+  // Lo que se le pasó al arrancar (si cambia, se relanza) y lo último que se le pidió por la entrada estándar
+  let runningKey = null;
+  let runningVersion = null;
+  let sent = null;
+  let lastOk = Date.now();
+  let lastExit = 0;
+  let busyLogged = false;
+  let lastLine = '';
+
+  const alive = () => loadgen && loadgen.exitCode === null && loadgen.signalCode === null;
+  const stopLoadgen = async (why) => {
+    if (!alive()) return;
+    log(`Se cierra moq-loadgen: ${why}`);
+    const child = loadgen;
+    try {
+      child.stdin.end(); // con --exit-on-eof, termina solo
+    } catch {}
+    for (let i = 0; i < 30 && child.exitCode === null && child.signalCode === null; i++) await sleep(100);
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  };
+  const control = (desired) => ({ flows: desired.flows, quality: desired.quality, dwell_s: desired.dwell_s, ramp_per_s: desired.ramp_per_s });
+  const startLoadgen = (desired) => {
+    const argv = [
+      '--url', desired.url, '--broadcast', desired.broadcast, '--version', desired.version,
+      '--seed', String(desired.seed), '--flows', String(desired.flows), '--ramp-per-s', String(desired.ramp_per_s),
+      '--quality', desired.quality, '--dwell-s', String(desired.dwell_s), '--exit-on-eof',
+    ];
+    if (!desired.audio) argv.push('--no-audio');
+    log(`Se lanza moq-loadgen (${binVersion}): ${desired.flows} flujos contra ${desired.url} ${desired.broadcast}`);
+    const child = spawn(binPath, argv, { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: process.env.RUST_LOG || 'warn' } });
+    loadgen = child;
+    sent = control(desired);
+    createInterface({ input: child.stdout }).on('line', (text) => {
+      try {
+        push(JSON.parse(text));
+      } catch {
+        push({ type: 'log', line: text.slice(0, 500), t_ms: Date.now() });
+      }
+    });
+    // tracing escribe con colores ANSI si cree que hay terminal; se quitan por si acaso
+    createInterface({ input: child.stderr }).on('line', (text) =>
+      push({ type: 'log', line: text.replace(/\x1b\[[0-9;]*m/g, '').slice(0, 500), t_ms: Date.now() }),
+    );
+    child.on('error', (e) => push({ type: 'log', line: `moq-loadgen no arranca: ${e.message}`, t_ms: Date.now() }));
+    child.on('exit', (code, signal) => {
+      lastExit = Date.now();
+      const line = `moq-loadgen ha terminado (${signal ?? `código ${code}`})`;
+      if (!stopping) log(line);
+      push({ type: 'log', line, t_ms: Date.now() });
+    });
+    child.stdin.on('error', () => {});
+  };
+
+  const ensureBinary = async (binary) => {
+    if (LOADGEN_BIN || !binary?.available || binary.version === binVersion) return;
+    if (binary.platform !== process.platform || binary.arch !== process.arch) {
+      if (binStatus !== 'unsupported') log(`El orquestador sirve moq-loadgen para ${binary.platform}/${binary.arch} y esta máquina es ${process.platform}/${process.arch}: usa --loadgen-bin`);
+      binStatus = 'unsupported';
+      return;
+    }
+    const path = join(LOADGEN_DIR, `moq-loadgen-${binary.version}`);
+    if (!existsSync(path)) {
+      log(`Descargando moq-loadgen ${binary.version} (${binary.build ?? '?'})`);
+      binStatus = 'downloading';
+      const response = await fetch(`${BASE}/api/load/agents/binary`);
+      if (!response.ok) throw new Error(`descarga de moq-loadgen: HTTP ${response.status}`);
+      mkdirSync(LOADGEN_DIR, { recursive: true });
+      writeFileSync(`${path}.part`, Buffer.from(await response.arrayBuffer()));
+      chmodSync(`${path}.part`, 0o755);
+      renameSync(`${path}.part`, path);
+    }
+    binPath = path;
+    binVersion = binary.version;
+    binStatus = 'ready';
+  };
+
+  log(`Generador de carga ${NAME} (${agentId}) contra ${BASE}${LOADGEN_BIN ? `, binario local ${LOADGEN_BIN}` : ''}`);
+  while (!stopping) {
+    const t0 = Date.now();
+    let reply = null;
+    const lines = pending.splice(0, pending.length);
+    try {
+      const response = await fetch(`${BASE}/api/load/agents/heartbeat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: NAME,
+          agent_id: agentId,
+          info: {
+            role: 'loadgen', platform: process.platform, arch: process.arch, cpus: cpus().length,
+            mem_mb: Math.round(totalmem() / 1048576), node: process.version,
+            binary_version: binVersion, binary_status: binStatus, loadgen_pid: alive() ? loadgen.pid : null,
+          },
+          lines,
+        }),
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      reply = await response.json();
+      lastOk = Date.now();
+    } catch (e) {
+      pending.unshift(...lines.slice(-MAX_PENDING));
+      if (alive() && Date.now() - lastOk > ORPHAN_MS) await stopLoadgen(`sin respuesta del orquestador (${e.message})`);
+    }
+    if (reply) {
+      if (reply.busy) {
+        if (!busyLogged) log(`Otro agente usa el nombre ${NAME}: se espera a que lo deje`);
+        busyLogged = true;
+        await stopLoadgen('otro agente con el mismo nombre');
+      } else {
+        busyLogged = false;
+        try {
+          await ensureBinary(reply.binary);
+        } catch (e) {
+          binStatus = 'error';
+          log(`No se pudo descargar moq-loadgen: ${e.message}`);
+        }
+        const desired = reply.desired;
+        const key = desired && JSON.stringify([desired.url, desired.broadcast, desired.version, desired.seed, desired.audio]);
+        if (!desired) {
+          await stopLoadgen('el orquestador no pide carga');
+        } else if (alive() && (key !== runningKey || runningVersion !== binVersion)) {
+          await stopLoadgen(key !== runningKey ? 'cambia el relay, la emisión o la semilla' : 'versión nueva del binario');
+        }
+        if (desired && !alive() && binPath && Date.now() - lastExit > 3000) {
+          startLoadgen(desired);
+          runningKey = key;
+          runningVersion = binVersion;
+        } else if (desired && alive()) {
+          const want = control(desired);
+          if (JSON.stringify(want) !== JSON.stringify(sent)) {
+            loadgen.stdin.write(`${JSON.stringify(want)}\n`);
+            sent = want;
+          }
+        }
+        const line = !desired ? 'Sin carga que generar' : `Generando: ${desired.flows} flujos, ${desired.quality}, permanencia ${desired.dwell_s} s`;
+        if (line !== lastLine) log(line);
+        lastLine = line;
+      }
+    }
+    await sleep(Math.max(0, BEAT_MS - (Date.now() - t0)));
+  }
+}
+
+(ROLE === 'loadgen' ? loadgenMain() : main()).catch((e) => {
   console.error(e);
   cleanup();
   setTimeout(() => process.exit(1), 2500);

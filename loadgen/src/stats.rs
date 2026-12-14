@@ -32,6 +32,12 @@ pub struct Counters {
 	pub stale_frames: AtomicU64,
 	/// Frames de vídeo anteriores al directo al suscribirse: historial de la unión
 	pub join_frames: AtomicU64,
+	/// Flujos que han terminado y se han repuesto
+	pub flow_ends: AtomicU64,
+	/// Modelos de calidades que un flujo no pudo aplicar (calidad que la emisión no tiene)
+	pub model_errors: AtomicU64,
+	/// Líneas de control no válidas
+	pub control_errors: AtomicU64,
 }
 
 pub struct Stats {
@@ -56,7 +62,7 @@ struct Last {
 	bytes: u64,
 	video_frames: u64,
 	cpu_s: f64,
-	counters: [u64; 12],
+	counters: [u64; 15],
 }
 
 impl Stats {
@@ -70,7 +76,7 @@ impl Stats {
 			delays: Mutex::new(Vec::new()),
 			delay_min: AtomicI64::new(i64::MAX),
 			newest_media: AtomicU64::new(0),
-			last: Mutex::new(Last { at: Instant::now(), bytes: 0, video_frames: 0, cpu_s: cpu_seconds(), counters: [0; 12] }),
+			last: Mutex::new(Last { at: Instant::now(), bytes: 0, video_frames: 0, cpu_s: cpu_seconds(), counters: [0; 15] }),
 			started: Instant::now(),
 		}
 	}
@@ -105,7 +111,7 @@ impl Stats {
 		self.delays.lock().unwrap().push(raw_us);
 	}
 
-	fn counters(&self) -> [u64; 12] {
+	fn counters(&self) -> [u64; 15] {
 		let c = &self.total;
 		[
 			c.connects.load(Relaxed),
@@ -120,11 +126,14 @@ impl Stats {
 			c.catalogs.load(Relaxed),
 			c.stale_frames.load(Relaxed),
 			c.join_frames.load(Relaxed),
+			c.flow_ends.load(Relaxed),
+			c.model_errors.load(Relaxed),
+			c.control_errors.load(Relaxed),
 		]
 	}
 
 	/// Línea JSON del intervalo desde la anterior. Los contadores van por intervalo y también acumulados (`*_total`)
-	pub fn report(&self, target: usize) -> serde_json::Value {
+	pub fn report(&self, target: usize, policy: &crate::flow::Policy) -> serde_json::Value {
 		let now = Instant::now();
 		let bytes = self.total.bytes.load(Relaxed);
 		let video_frames = self.total.video_frames.load(Relaxed);
@@ -166,6 +175,11 @@ impl Stats {
 			"switches": delta(8),
 			"stale_frames": delta(10),
 			"join_frames": delta(11),
+			"flow_ends": delta(12),
+			"model_errors": delta(13),
+			"control_errors": delta(14),
+			"quality": policy.quality,
+			"dwell_s": policy.dwell.map_or(0.0, |d| d.as_secs_f64()),
 			"connects": delta(0),
 			"disconnects": delta(1),
 			"connect_failures": delta(2),

@@ -194,6 +194,9 @@ services:
     build:
       context: ./server
       dockerfile: Dockerfile
+      # El generador de carga (moq-loadgen), que la imagen compila y sirve a los agentes generadores
+      additional_contexts:
+        loadgen-src: ./loadgen
       # Publicador moq-cli: "release" (el publicado MOQ_CLI_VERSION, por defecto) o "git" (compilado desde
       # MOQ_CLI_COMMIT). Los valores por defecto repiten los de server/Dockerfile.
       args:

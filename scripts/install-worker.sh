@@ -13,8 +13,13 @@
 #   curl -fsSL https://testbed.ejemplo.org/api/worker/install.sh | bash -s -- --name portatil --desktop
 # Volver a ejecutarlo actualiza el script del trabajador y la configuración del servicio.
 #
+# Con --role loadgen instala en cambio un generador de carga (docs/load-testing.md): sin Chrome, con su propio servicio
+# (moq-loadgen-agent), que descarga moq-loadgen del orquestador y lo controla. Puede convivir con un trabajador:
+#   curl -fsSL https://testbed.ejemplo.org/api/worker/install.sh | bash -s -- --name lxc-carga1 --role loadgen
+#
 # Opciones:
 #   --name NOMBRE    nombre con el que se anuncia (obligatorio): letras, cifras, punto, guion y guion bajo
+#   --role PAPEL     probe (trabajador de campañas, por defecto) o loadgen (generador de carga)
 #   --url URL        orquestador (por defecto, el que sirvió este instalador)
 #   --desktop        PC con pantalla: servicio del usuario que lo ejecuta, en su sesión gráfica (sin root)
 #   --display        instala Xvfb y le da pantalla a Chrome, para poder abrirlo en una ventana en quiosco
@@ -35,6 +40,7 @@ INSECURE=0
 NO_SANDBOX=0
 SOFTWARE_DECODE=0
 PORT=""
+ROLE=probe
 DIR=/opt/moq-worker
 USER_NAME=moq-worker
 XVFB_DISPLAY=":99"
@@ -53,6 +59,7 @@ while [ $# -gt 0 ]; do
     --no-sandbox) NO_SANDBOX=1; shift ;;
     --software-decode) SOFTWARE_DECODE=1; shift ;;
     --port) PORT="${2:-}"; shift 2 ;;
+    --role) ROLE="${2:-}"; shift 2 ;;
     -h|--help) sed -n '2,30p' "$0" 2>/dev/null || true; exit 0 ;;
     *) die "opción desconocida: $1 (--help para verlas)" ;;
   esac
@@ -64,9 +71,13 @@ URL="${URL%/}"
 [[ "$URL" =~ ^https?://[^/]+$ ]] || die "--url no válida: $URL (p. ej. https://testbed.ejemplo.org)"
 [[ "$SCREEN" =~ ^[0-9]+x[0-9]+$ ]] || die "--screen no válido: $SCREEN"
 [ -z "$PORT" ] || [[ "$PORT" =~ ^[0-9]+$ ]] || die "--port no válido: $PORT"
+[ "$ROLE" = probe ] || [ "$ROLE" = loadgen ] || die "--role no válido: $ROLE (probe o loadgen)"
 command -v apt-get > /dev/null || die "solo Debian o Ubuntu (apt-get)"
-[ "$(dpkg --print-architecture)" = amd64 ] || die "Google Chrome para Linux solo se publica para amd64"
+[ "$ROLE" = loadgen ] || [ "$(dpkg --print-architecture)" = amd64 ] || die "Google Chrome para Linux solo se publica para amd64"
 [ -d /run/systemd/system ] || die "hace falta systemd para el servicio"
+if [ "$ROLE" = loadgen ]; then
+  [ "$DESKTOP" = 0 ] && [ "$WITH_DISPLAY" = 0 ] || die "--role loadgen no usa pantalla: sin --desktop ni --display"
+fi
 if [ "$DESKTOP" = 1 ]; then
   [ "$(id -u)" != 0 ] || die "con --desktop, ejecútalo con tu usuario, sin sudo: el servicio será de ese usuario y usará su pantalla"
   [ "$WITH_DISPLAY" = 0 ] || die "--desktop usa la pantalla del equipo: no hace falta --display (Xvfb)"
@@ -85,7 +96,7 @@ export DEBIAN_FRONTEND=noninteractive
 node_ok() { node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)' 2> /dev/null; }
 # Los paquetes base solo hacen falta para instalar Node o Chrome: si ya están, ni apt ni sudo (al actualizar un
 # trabajador con --desktop no pide contraseña)
-if ! node_ok || ! command -v google-chrome > /dev/null; then
+if ! node_ok || { [ "$ROLE" = probe ] && ! command -v google-chrome > /dev/null; }; then
   step "Paquetes base"
   as_root apt-get update -q
   as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -q curl ca-certificates gnupg fonts-liberation fonts-dejavu-core
@@ -99,6 +110,49 @@ else
   as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -q nodejs
 fi
 NODE=$(command -v node)
+
+if [ "$ROLE" = loadgen ]; then
+  step "Usuario $USER_NAME"
+  if ! id "$USER_NAME" > /dev/null 2>&1; then
+    useradd --system --create-home --home-dir /var/lib/moq-worker --shell /usr/sbin/nologin "$USER_NAME"
+  fi
+  step "Script del agente, de $URL"
+  install -d -m 755 "$DIR"
+  curl_flags=(-fsSL)
+  [ "$INSECURE" = 1 ] && curl_flags+=(-k)
+  curl "${curl_flags[@]}" -o "$DIR/campaign-worker.mjs.part" "$URL/api/worker/campaign-worker.mjs"
+  mv "$DIR/campaign-worker.mjs.part" "$DIR/campaign-worker.mjs"
+  "$NODE" --check "$DIR/campaign-worker.mjs"
+  step "Servicio de systemd (moq-loadgen-agent)"
+  cat > /etc/systemd/system/moq-loadgen-agent.service << EOF
+[Unit]
+Description=Generador de carga moq-initial-comparison ($NAME, $URL)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=$USER_NAME
+WorkingDirectory=/var/lib/moq-worker
+ExecStart=$NODE $DIR/campaign-worker.mjs --role loadgen --url $URL --name $NAME
+Restart=always
+RestartSec=5
+# Un socket UDP por flujo (espectador)
+LimitNOFILE=1048576
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable moq-loadgen-agent.service > /dev/null
+  systemctl restart moq-loadgen-agent.service
+  step "Hecho"
+  echo "Generador de carga $NAME instalado contra $URL (Node $($NODE --version), $(nproc) CPU)."
+  echo "Descargará moq-loadgen del orquestador y aparecerá en la página $URL/load en unos segundos."
+  echo "Registro:  journalctl -u moq-loadgen-agent -f"
+  exit 0
+fi
 
 step "Google Chrome"
 if command -v google-chrome > /dev/null; then

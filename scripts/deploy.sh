@@ -66,7 +66,7 @@ while read -r f; do
     docker-compose.yml) compose=1 ;;
     web/*) has "$build" web || build="$build web" ;;
     server/app/*) has "$restart" orchestrator || restart="$restart orchestrator" ;;
-    server/*) has "$build" orchestrator || build="$build orchestrator" ;;
+    server/*|loadgen/*) has "$build" orchestrator || build="$build orchestrator" ;;
     relay/*) has "$build" moq-relay || build="$build moq-relay" ;;
     router/*) has "$build" router || build="$build router" ;;
     sfu/*) has "$build" sfu || build="$build sfu" ;;

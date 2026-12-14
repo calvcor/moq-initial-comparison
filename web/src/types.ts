@@ -172,6 +172,71 @@ export interface LoadState {
   publisher: string | null; // versión de moq-cli
   stream: { renditions: Rendition[]; audio: boolean; fps: number; gop_size: number; source: string };
   log: string[];
+  agents: LoadAgentsState;
+}
+
+// Generadores de carga (GET /api/load/agents; docs/load-testing.md)
+export interface LoadTarget {
+  active: boolean;
+  flows: number; // N: espectadores en total, repartidos a partes iguales entre los generadores elegidos y conectados
+  quality: string; // modelo de calidades, p. ej. 1080=0.5,720=0.25,360=0.25
+  dwell_s: number; // permanencia media en una calidad; 0, sin cambios
+  ramp_per_s: number; // altas por segundo en total
+  audio: boolean;
+  seed: number | null;
+  agents: string[]; // elegidos; vacío, todos
+}
+
+// Una línea "stats" de moq-loadgen (por segundo)
+export interface LoadgenReport {
+  t_ms: number;
+  elapsed_s: number;
+  flows_target: number;
+  flows_running: number;
+  connected: number;
+  receiving: number;
+  renditions: Record<string, number>;
+  kbps: number;
+  video_fps: number;
+  video_fps_per_receiving: number | null;
+  switches: number;
+  gaps: number;
+  groups_failed: number;
+  connect_failures: number;
+  setup_failures: number;
+  disconnects: number;
+  join_frames: number;
+  stale_frames: number;
+  flow_ends: number;
+  model_errors: number;
+  delay_rel_ms: { p50: number; p95: number; max: number; n: number } | null;
+  cpu_pct: number;
+  rss_mb: number | null;
+  quality: string;
+}
+
+export interface LoadAgent {
+  name: string;
+  connected: boolean;
+  id: string | null;
+  ip: string | null;
+  seen_ms: number | null;
+  info: { cpus?: number; mem_mb?: number; platform?: string; arch?: string; binary_version?: string | null; binary_status?: string; loadgen_pid?: number | null };
+  chosen: boolean;
+  share: number | null;
+  desired: { flows: number; seed: number; ramp_per_s: number } | null;
+  last: LoadgenReport | null;
+  log: { line: string; t_ms: number }[];
+  rivals: { id: string; ip: string | null }[];
+  outdated: boolean;
+}
+
+export interface LoadAgentsState {
+  target: LoadTarget;
+  agents: LoadAgent[];
+  totals: (Record<string, number> & { delay_rel_p95_max_ms: number | null; cpu_pct_max: number }) | null;
+  binary: { available: boolean; version: string | null; build?: string | null; platform?: string; arch?: string; size?: number };
+  timeout_s: number;
 }
 
 // Cámara RTSP (GET /api/camera y /api/status): nunca incluye la URL, que puede llevar credenciales

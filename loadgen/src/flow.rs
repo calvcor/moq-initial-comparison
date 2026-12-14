@@ -19,11 +19,19 @@ pub struct Shared {
 	pub quic: moq_tokio::quic::Config,
 	/// Cliente común con `--shared-socket`; si no, cada flujo crea el suyo (su socket UDP)
 	pub shared: Option<moq_tokio::Client>,
-	pub model: Arc<Model>,
-	pub dwell: Option<Duration>,
+	/// Modelo de calidades vigente; cambia en marcha por la línea de control
+	pub policy: tokio::sync::watch::Receiver<Arc<Policy>>,
 	pub audio: bool,
 	pub max_delay: Duration,
 	pub stats: Arc<Stats>,
+}
+
+/// Modelo de calidades y permanencia media (`None`: sin cambios)
+pub struct Policy {
+	/// Texto del modelo, tal como llegó
+	pub quality: String,
+	pub model: Model,
+	pub dwell: Option<Duration>,
 }
 
 /// Resta un gauge al terminar, también si la tarea se aborta
@@ -125,7 +133,9 @@ async fn watch(ctx: &Shared, id: u64, origin: &moq_net::origin::Producer, rng: &
 
 	let (renditions, audio) = catalog(&broadcast, ctx.max_delay).await?;
 	stats.total.catalogs.fetch_add(1, Relaxed);
-	ctx.model.check(&renditions)?;
+	let mut policy_rx = ctx.policy.clone();
+	let mut policy = policy_rx.borrow_and_update().clone();
+	policy.model.check(&renditions)?;
 	tracing::debug!(id, ?renditions, ?audio, "catálogo");
 
 	// El audio, durante toda la vida del flujo
@@ -142,10 +152,11 @@ async fn watch(ctx: &Shared, id: u64, origin: &moq_net::origin::Producer, rng: &
 	};
 
 	// Vídeo: una calidad cada vez; al cambiar, la nueva entra en su primer grupo y entonces se suelta la anterior
-	let mut current = ctx.model.pick(&renditions, rng).clone();
+	let mut current = policy.model.pick(&renditions, rng).clone();
 	let mut reader = spawn_video(ctx, &broadcast, &current, None);
+	let mut control = true;
 	loop {
-		let wait = ctx.dwell.map(|mean| model::dwell(mean, rng));
+		let wait = policy.dwell.map(|mean| model::dwell(mean, rng));
 		let sleep = async {
 			match wait {
 				Some(d) => tokio::time::sleep(d).await,
@@ -161,20 +172,35 @@ async fn watch(ctx: &Shared, id: u64, origin: &moq_net::origin::Producer, rng: &
 					Err(err) => Err(err.into()),
 				};
 			}
-			_ = sleep => {
-				let next = ctx.model.pick(&renditions, rng).clone();
-				if next.track == current.track {
+			_ = sleep => {}
+			// Modelo nuevo: se vuelve a sortear en el momento, para que el cambio se note enseguida
+			changed = policy_rx.changed(), if control => {
+				if changed.is_err() {
+					control = false;
 					continue;
 				}
-				let (first_tx, first_rx) = tokio::sync::oneshot::channel();
-				let new = spawn_video(ctx, &broadcast, &next, Some(first_tx));
-				// Si la nueva no llega a dar un grupo, se queda la anterior y el error de la nueva se cuenta al acabar
-				if first_rx.await.is_ok() {
-					stats.total.switches.fetch_add(1, Relaxed);
-					reader = new;
-					current = next;
+				let new = policy_rx.borrow_and_update().clone();
+				if let Err(err) = new.model.check(&renditions) {
+					// Una calidad que esta emisión no tiene: el flujo sigue con el modelo anterior
+					stats.total.model_errors.fetch_add(1, Relaxed);
+					tracing::warn!(id, %err, "modelo no aplicable");
+					continue;
 				}
+				policy = new;
 			}
+		}
+		// Sorteo: al acabar la permanencia o al llegar un modelo nuevo
+		let next = policy.model.pick(&renditions, rng).clone();
+		if next.track == current.track {
+			continue;
+		}
+		let (first_tx, first_rx) = tokio::sync::oneshot::channel();
+		let new = spawn_video(ctx, &broadcast, &next, Some(first_tx));
+		// Si la nueva no llega a dar un grupo, se queda la anterior y el error de la nueva se cuenta al acabar
+		if first_rx.await.is_ok() {
+			stats.total.switches.fetch_add(1, Relaxed);
+			reader = new;
+			current = next;
 		}
 	}
 }

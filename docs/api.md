@@ -228,6 +228,12 @@ The branch that publishes the stream to an external relay for load tests. Detail
 | `PUT /api/load/config` | Saves the relay URL and namespace; while publishing, restarts the branch with them |
 | `POST /api/load/start` | Enters load mode: stops the other packagers and publishes the current stream to the relay |
 | `POST /api/load/stop` | Leaves load mode and stops the whole stream, source included |
+| `GET /api/load/agents` | Load generators, their target and the totals of their last reports |
+| `PUT /api/load/agents/target` | Sets N (viewers in total), the quality model and which generators are used |
+| `GET /api/load/agents/{name}/reports` | A generator's last per-second reports |
+| `DELETE /api/load/agents/{name}` | Removes a disconnected generator from the registry |
+| `POST /api/load/agents/heartbeat` | Heartbeat of a load-generator agent; answers what it should generate |
+| `GET /api/load/agents/binary` | The `moq-loadgen` binary served to the agents |
 
 ## MoQ inspector
 
