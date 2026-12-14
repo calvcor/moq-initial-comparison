@@ -368,7 +368,9 @@ class CaptureObserver(Observer):
         canonical = stream_id if direction == "down" else c.session.up_to_down.get(stream_id, stream_id)
         entry = {"seq": c.next_seq, "t": now_ms(), "dir": direction, "stream": canonical,
                  "type": m.get("type", "UNKNOWN"), "type_id": m.get("type_id"), "length": m.get("length"),
-                 "fields": jsonable(m.get("fields") or {}), "hex": (m.get("hex") or "")[: 4 * 1024]}
+                 "fields": jsonable(m.get("fields") or {}), "hex": (m.get("hex") or "")[: 4 * 1024],
+                 # Cabecera (tipo y longitud) y qué bytes ocupa cada campo, contando desde el principio de la cabecera
+                 "head_hex": m.get("head_hex") or "", "spans": m.get("spans") or {}}
         c.next_seq += 1
         c.messages.append(entry)
         if len(c.messages) > MAX_MESSAGES:

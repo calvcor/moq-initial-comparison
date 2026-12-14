@@ -702,7 +702,9 @@ export interface TapMessage {
   type_id: number | null;
   length: number | null;
   fields: Record<string, unknown>;
-  hex: string;
+  hex: string; // cuerpo del mensaje
+  head_hex?: string; // cabecera: tipo (si lo lleva) y longitud
+  spans?: Record<string, [number, number]>; // bytes [inicio, fin) de cada campo por su ruta ("parameters.0"), desde la cabecera; "@type" y "@length", los de la cabecera
   track?: string | null;
 }
 

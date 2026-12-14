@@ -44,6 +44,31 @@ class ControlTest(unittest.TestCase):
         self.assertEqual(f["implementation"], "moq-cli/0.22.3")
         self.assertEqual(f["parameters"][0]["value"], "Publisher")
 
+    def test_spans(self):
+        """Cada campo apunta a sus bytes, contando desde la cabecera (como en Wireshark)."""
+        impl = b"moq-cli/0.22.3"
+        body = v(2) + v(0x3) + v(1) + v(1) + v(0x6) + v(len(impl)) + impl
+        dec = lite.LiteUni(lite.LiteSession(), "down")
+        evs = dec.feed(v(0x1) + msg(body))
+        self.assertEqual(evs[0]["message"]["spans"], {"@type": [0, 1]})
+        m = evs[1]["message"]
+        full = bytes.fromhex(m["head_hex"] + m["hex"])
+        sp = m["spans"]
+        self.assertEqual(sp["@length"], [0, 1])  # SETUP no lleva tipo
+        self.assertNotIn("@type", sp)
+        self.assertEqual(full[slice(*sp["parameters"])], body)
+        self.assertEqual(full[slice(*sp["parameters.1"])], v(0x6) + v(len(impl)) + impl)
+        self.assertNotIn("implementation", sp)  # sale de un parámetro: no tiene bytes propios
+        self.assertNotIn("@span", m["fields"]["parameters"][0])
+        # Un mensaje con tipo
+        bidi = lite.LiteBidi(lite.LiteSession())
+        bidi.feed("down", v(0x2) + SUBSCRIBE)
+        out = bidi.feed("up", msg(v(0) + v(1) + bytes([0]), type_id=0x4))
+        m = out[0]
+        full = bytes.fromhex(m["head_hex"] + m["hex"])
+        self.assertEqual(m["spans"]["@type"], [0, 1])
+        self.assertEqual(full[slice(*m["spans"]["largest_type"])], bytes([0]))
+
     def test_subscribe_and_reply_share_the_stream(self):
         sess = lite.LiteSession()
         bidi = lite.LiteBidi(sess)

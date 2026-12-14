@@ -26,7 +26,7 @@ Diferencias con MoQ Transport que condicionan la forma de decodificar:
 
 from __future__ import annotations
 
-from moqt import Malformed, NeedMore, Reader, read_varint
+from moqt import SPAN, Fields, Malformed, NeedMore, Reader, collect_spans, read_varint
 
 VERSIONS = {"moq-lite-06": 6, "moq-lite-07": 7}
 
@@ -195,6 +195,7 @@ def _setup(r: Reader, f: dict, draft: int = 7) -> None:
     """[LITE §SETUP]: parámetros id, longitud y valor. En la 06, el 0x5 es el Hop ID [LITE06 §Hop Parameter]."""
     params = []
     for _ in range(r.varint()):
+        start = r.pos
         pid = r.varint()
         raw = r.bytes_()
         names = SETUP_PARAMETERS if draft == 7 else {**{k: v for k, v in SETUP_PARAMETERS.items() if k < 5}, 0x5: "HOP"}
@@ -218,6 +219,7 @@ def _setup(r: Reader, f: dict, draft: int = 7) -> None:
                 p["hex"] = raw.hex()
         except Malformed:
             p["hex"] = raw.hex()
+        p[SPAN] = [r.origin + start, r.origin + r.pos]
         params.append(p)
     f["parameters"] = params
     for p in params:
@@ -284,10 +286,20 @@ def _decode_06(name: str, r: Reader, f: dict, ctx: dict | None) -> bool:
     return True
 
 
-def decode_body(name: str, body: bytes, ctx: dict | None = None, draft: int = 7) -> dict:
-    """Campos de un mensaje por su nombre. ctx lleva el estado que un mensaje necesita de los anteriores."""
-    r = _reader(draft)(body)
-    f: dict = {}
+def decode_body(name: str, body: bytes, ctx: dict | None = None, draft: int = 7, origin: int = 0,
+                spans: dict | None = None) -> dict:
+    """Campos de un mensaje por su nombre. ctx lleva el estado que un mensaje necesita de los anteriores. Con `spans`,
+    apunta ahí el rango de bytes de cada campo (moqt.Fields), contando desde `origin`, donde empieza el cuerpo."""
+    r = _reader(draft)(body, origin=origin)
+    spans = {} if spans is None else spans
+    f = Fields(r, spans)
+    out = _decode_into(name, r, f, ctx, draft, body)
+    out = dict(out)
+    collect_spans(out, spans)
+    return out
+
+
+def _decode_into(name: str, r: Reader, f: dict, ctx: dict | None, draft: int, body: bytes) -> dict:
     if draft == 6 and _decode_06(name, r, f, ctx):
         pass
     elif name == "SETUP":
@@ -396,6 +408,7 @@ def decode_body(name: str, body: bytes, ctx: dict | None = None, draft: int = 7)
         pass
     else:
         # ROUTE, DEAD, DRAIN (solo entre relays que enrutan) y lo desconocido: en hex
+        r.pos = r.end
         f["hex"] = body.hex()
         return f
     if not r.empty():
@@ -433,24 +446,37 @@ class AnnounceState:
 
 
 def _split(buf: bytearray, typed: bool, rv=read_varint):
-    """Un mensaje enmarcado del principio del búfer: (tipo o None, cuerpo, bytes consumidos). NeedMore si falta."""
+    """Un mensaje enmarcado del principio del búfer: (tipo o None, cuerpo, bytes consumidos, cabecera, bytes del tipo).
+    NeedMore si falta."""
     pos = 0
     type_id = None
     if typed:
         type_id, pos = rv(buf, pos)
+    type_len = pos
     length, pos = rv(buf, pos)
     if len(buf) < pos + length:
         raise NeedMore()
-    return type_id, bytes(buf[pos : pos + length]), pos + length
+    return type_id, bytes(buf[pos : pos + length]), pos + length, bytes(buf[:pos]), type_len
 
 
-def _entry(name: str, type_id, body: bytes, ctx: dict | None = None, draft: int = 7) -> dict:
-    out = {"type": name, "type_id": type_id, "length": len(body), "hex": body.hex()}
+def _entry(name: str, type_id, body: bytes, ctx: dict | None = None, draft: int = 7, head: bytes = b"",
+           type_len: int = 0) -> dict:
+    """Un mensaje con sus campos, la cabecera (tipo, si lo lleva, y longitud) y el rango de bytes de cada campo."""
+    spans = {"@length": [type_len, len(head)]}
+    if type_len:
+        spans["@type"] = [0, type_len]
+    out = {"type": name, "type_id": type_id, "length": len(body), "hex": body.hex(), "head_hex": head.hex(), "spans": spans}
     try:
-        out["fields"] = decode_body(name, body, ctx, draft)
+        out["fields"] = decode_body(name, body, ctx, draft, origin=len(head), spans=spans)
     except Malformed as e:
         out["fields"] = {"error": str(e)}
     return out
+
+
+def _stream_row(name: str, stream_type: int, head: bytes) -> dict:
+    """La fila del tipo de stream, con su varint como cabecera."""
+    return {"type": f"STREAM {name}", "type_id": stream_type, "length": 0, "hex": "", "fields": {},
+            "head_hex": head.hex(), "spans": {"@type": [0, len(head)]}}
 
 
 class LiteSession:
@@ -513,10 +539,10 @@ class LiteBidi:
             try:
                 if direction == self.opener_dir and self.stream_type is None:
                     self.stream_type, n = self.session.rv(buf, 0)
+                    head = bytes(buf[:n])
                     del buf[:n]
                     name = self.session.bidi_streams.get(self.stream_type, hex(self.stream_type))
-                    out.append({"type": f"STREAM {name}",
-                                "type_id": self.stream_type, "length": 0, "hex": "", "fields": {}})
+                    out.append(_stream_row(name, self.stream_type, head))
                     continue
                 if self.stream_type is None or not buf:
                     break
@@ -538,9 +564,9 @@ class LiteBidi:
             names = sess.opener_messages.get(self.stream_type)
             if names is None:
                 return self._raw(buf)
-            _, body, n = _split(buf, False, sess.rv)
+            _, body, n, head, tl = _split(buf, False, sess.rv)
             name = names[0] if self.count[direction] == 0 else names[1]
-            m = _entry(name, None, body, ctx, sess.draft)
+            m = _entry(name, None, body, ctx, sess.draft, head, tl)
             if self.count[direction] == 0:
                 self.opener_fields = m["fields"]
         else:
@@ -555,16 +581,16 @@ class LiteBidi:
             if sess.draft == 6 and self.stream_type == 0x1 and self.count[direction] == 0:
                 # [LITE06 §ANNOUNCE_OK] la primera respuesta, sin tipo; después, mensajes con tipo
                 type_id = None
-                _, body, n = _split(buf, False, sess.rv)
+                _, body, n, head, tl = _split(buf, False, sess.rv)
                 name = "ANNOUNCE_OK"
             elif isinstance(reply, dict):
-                type_id, body, n = _split(buf, True, sess.rv)
+                type_id, body, n, head, tl = _split(buf, True, sess.rv)
                 name = reply.get(type_id, f"UNKNOWN 0x{type_id:x}")
             else:
                 type_id = None
-                _, body, n = _split(buf, False, sess.rv)
+                _, body, n, head, tl = _split(buf, False, sess.rv)
                 name = reply
-            m = _entry(name, type_id, body, ctx, sess.draft)
+            m = _entry(name, type_id, body, ctx, sess.draft, head, tl)
         del buf[:n]
         self.count[direction] += 1
         self.session.learn(direction, m["type"], m["fields"], self.opener_fields)
@@ -631,9 +657,9 @@ class LiteUni:
             return [{"kind": "truncated", "bytes": len(self.buf)}]
         return []
 
-    def _control(self, name: str, type_id, body: bytes) -> dict:
+    def _control(self, name: str, type_id, body: bytes, head: bytes = b"", type_len: int = 0) -> dict:
         ctx = {"announce": self.session.announce[self.direction]}
-        m = _entry(name, type_id, body, ctx, self.session.draft)
+        m = _entry(name, type_id, body, ctx, self.session.draft, head, type_len)
         return {"kind": "control", "message": m}
 
     def _step(self) -> dict | None:
@@ -642,20 +668,20 @@ class LiteUni:
         sess = self.session
         if self.stream_type is None:
             self.stream_type, n = sess.rv(self.buf, 0)
+            head = bytes(self.buf[:n])
             del self.buf[:n]
             if self.stream_type != 0x0:
                 name = sess.uni_streams.get(self.stream_type, hex(self.stream_type))
-                return {"kind": "control", "message": {"type": f"STREAM {name}", "type_id": self.stream_type,
-                                                       "length": 0, "hex": "", "fields": {}}}
+                return {"kind": "control", "message": _stream_row(name, self.stream_type, head)}
             return self._step()
         if self.stream_type == 0x1:
-            _, body, n = _split(self.buf, False, sess.rv)
+            _, body, n, head, tl = _split(self.buf, False, sess.rv)
             del self.buf[:n]
-            return self._control("SETUP", None, body)
+            return self._control("SETUP", None, body, head, tl)
         if self.stream_type == 0x3 and sess.draft == 7:
-            type_id, body, n = _split(self.buf, True, sess.rv)
+            type_id, body, n, head, tl = _split(self.buf, True, sess.rv)
             del self.buf[:n]
-            return self._control(ANNOUNCE_MESSAGES.get(type_id, f"UNKNOWN 0x{type_id:x}"), type_id, body)
+            return self._control(ANNOUNCE_MESSAGES.get(type_id, f"UNKNOWN 0x{type_id:x}"), type_id, body, head, tl)
         if self.stream_type == 0x0:
             return self._group_step()
         data = bytes(self.buf)
@@ -666,7 +692,7 @@ class LiteUni:
     def _group_step(self) -> dict | None:
         if self.group is None:
             # [LITE §GROUP]
-            _, body, n = _split(self.buf, False, self.session.rv)
+            _, body, n, head, tl = _split(self.buf, False, self.session.rv)
             del self.buf[:n]
             r = _reader(self.session.draft)(body)
             # En la 06, el segundo campo es la secuencia del grupo [LITE06 §GROUP]; en la 07, su inicio

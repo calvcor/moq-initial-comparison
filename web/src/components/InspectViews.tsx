@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Camera } from 'lucide-react';
 import type { TapMessage, TapObject, TapSession, TapSessionDetail, TapTrack } from '../types';
 import { t } from '../lib/i18n';
@@ -269,11 +269,7 @@ const MessageList: React.FC<{ messages: TapMessage[]; started: number; client: s
                 {open === m.seq && (
                   <tr>
                     <td colSpan={7} className="p-3 bg-slate-950/70">
-                      <div className="text-[11px] text-slate-500 mb-1 font-sans">
-                        {t('Tipo', 'Type')} {m.type_id !== null ? `0x${m.type_id.toString(16)}` : '--'} · {t('longitud', 'length')} {m.length ?? '--'} B
-                      </div>
-                      <JsonTree value={m.fields} depth={0} />
-                      {m.hex && <Hex hex={m.hex} />}
+                      <MessageDetail m={m} />
                     </td>
                   </tr>
                 )}
@@ -545,12 +541,88 @@ const BoxTree: React.FC<{ boxes: Box[] }> = ({ boxes }) => (
 );
 
 // Árbol JSON plegable: lo que devuelve el decodificador, tal cual
-export const JsonTree: React.FC<{ value: unknown; depth: number; name?: string }> = ({ value, depth, name }) => {
+// Resaltado cruzado entre campos y bytes (como en Wireshark): los rangos de cada campo, el que está señalado y a quién
+// avisar al pasar el ratón por un campo
+type Spans = Record<string, [number, number]>;
+interface Highlight {
+  spans: Spans;
+  path: string | null;
+  onHover: (path: string | null) => void;
+}
+
+// El campo más concreto que contiene ese byte: el de rango más corto y, a igualdad, el más anidado
+const fieldAt = (spans: Spans, byte: number): string | null => {
+  let best: string | null = null;
+  let size = Infinity;
+  for (const [path, [a, b]] of Object.entries(spans)) {
+    if (byte < a || byte >= b) continue;
+    if (b - a < size || (b - a === size && best !== null && path.length > best.length)) {
+      best = path;
+      size = b - a;
+    }
+  }
+  return best;
+};
+
+// Lo que hay que añadir a la línea de un campo con rango: señalarlo al pasar el ratón y marcarlo si es el señalado
+const hlProps = (hl: Highlight | undefined, path: string) => {
+  if (!hl || !hl.spans[path]) return {};
+  return {
+    onMouseEnter: () => hl.onHover(path),
+    className: hl.path === path ? 'bg-amber-400/25 rounded outline outline-1 outline-amber-400/60' : 'hover:bg-slate-800/80 rounded',
+  };
+};
+
+// Detalle de un mensaje: cabecera, campos y bytes, con el resaltado cruzado
+const MessageDetail: React.FC<{ m: TapMessage }> = ({ m }) => {
+  const [hover, setHover] = useState<{ path: string; from: 'tree' | 'bytes' } | null>(null);
+  const spans = m.spans ?? {};
+  const hex = (m.head_hex ?? '') + m.hex;
+  const hl: Highlight = { spans, path: hover?.path ?? null, onHover: (p) => setHover(p ? { path: p, from: 'tree' } : null) };
+  const head = (path: string, text: string) => {
+    const p = hlProps(hl, path);
+    return <span {...p} className={`px-0.5 ${p.className ?? ''}`}>{text}</span>;
+  };
+  return (
+    <div onMouseLeave={() => setHover(null)}>
+      <div className="text-[11px] text-slate-500 mb-1 font-sans">
+        {head('@type', `${t('Tipo', 'Type')} ${m.type_id !== null ? `0x${m.type_id.toString(16)}` : '--'}`)} ·{' '}
+        {head('@length', `${t('longitud', 'length')} ${m.length ?? '--'} B`)}
+        {Object.keys(spans).length > 0 && (
+          <span className="ml-2 text-slate-600">
+            {t('Pasa el ratón por un campo o por un byte para ver su pareja.', 'Hover a field or a byte to see its counterpart.')}
+          </span>
+        )}
+      </div>
+      <JsonTree value={m.fields} depth={0} hl={hl} />
+      {hex && (
+        <Hex
+          hex={hex}
+          range={hover ? (spans[hover.path] ?? null) : null}
+          follow={hover?.from === 'tree'}
+          onByte={(i) => {
+            const p = i === null ? null : fieldAt(spans, i);
+            setHover(p ? { path: p, from: 'bytes' } : null);
+          }}
+        />
+      )}
+    </div>
+  );
+};
+
+export const JsonTree: React.FC<{ value: unknown; depth: number; name?: string; hl?: Highlight; path?: string }> = ({
+  value,
+  depth,
+  name,
+  hl,
+  path = '',
+}) => {
   const label = name !== undefined ? <span className="text-slate-400">{name}: </span> : null;
+  const line = hlProps(hl, path);
   if (value === null || typeof value !== 'object') {
     const text = typeof value === 'string' ? (value.length > 300 ? `"${value.slice(0, 300)}…" (${value.length})` : `"${value}"`) : String(value);
     return (
-      <div className="font-mono text-[11px] break-all">
+      <div onMouseEnter={line.onMouseEnter} className={`font-mono text-[11px] break-all ${line.className ?? ''}`}>
         {label}
         <span className={typeof value === 'string' ? 'text-emerald-300' : 'text-sky-300'}>{text}</span>
       </div>
@@ -559,7 +631,7 @@ export const JsonTree: React.FC<{ value: unknown; depth: number; name?: string }
   const entries = Array.isArray(value) ? value.map((v, i) => [String(i), v] as const) : Object.entries(value as Record<string, unknown>);
   if (!entries.length) {
     return (
-      <div className="font-mono text-[11px]">
+      <div onMouseEnter={line.onMouseEnter} className={`font-mono text-[11px] ${line.className ?? ''}`}>
         {label}
         <span className="text-slate-500">{Array.isArray(value) ? '[]' : '{}'}</span>
       </div>
@@ -567,27 +639,72 @@ export const JsonTree: React.FC<{ value: unknown; depth: number; name?: string }
   }
   return (
     <details open={depth < 3} className="font-mono text-[11px]">
-      <summary className="cursor-pointer">
+      <summary onMouseEnter={line.onMouseEnter} className={`cursor-pointer ${line.className ?? ''}`}>
         {label}
         <span className="text-slate-500">{Array.isArray(value) ? `[${entries.length}]` : `{${entries.length}}`}</span>
       </summary>
       <div className="pl-4 border-l border-slate-800">
         {entries.map(([k, v]) => (
-          <JsonTree key={k} name={k} value={v} depth={depth + 1} />
+          <JsonTree key={k} name={k} value={v} depth={depth + 1} hl={hl} path={path ? `${path}.${k}` : k} />
         ))}
       </div>
     </details>
   );
 };
 
-const Hex: React.FC<{ hex: string }> = ({ hex }) => {
-  const lines = useMemo(() => {
-    const out: string[] = [];
-    for (let i = 0; i < hex.length; i += 32) {
-      const chunk = hex.slice(i, i + 32);
-      out.push(`${(i / 2).toString(16).padStart(4, '0')}  ${chunk.match(/../g)?.join(' ') ?? ''}`);
-    }
-    return out;
-  }, [hex]);
-  return <pre className="mt-1 max-h-48 overflow-auto rounded bg-slate-950 border border-slate-800 p-2 text-[11px] text-slate-400">{lines.join('\n')}</pre>;
+// Volcado hex con su columna de texto. Con onByte, cada byte avisa al pasar el ratón y se marcan los de `range`; con
+// follow, el volcado se desplaza hasta ellos
+const Hex: React.FC<{ hex: string; range?: [number, number] | null; follow?: boolean; onByte?: (i: number | null) => void }> = ({
+  hex,
+  range = null,
+  follow = false,
+  onByte,
+}) => {
+  const bytes = useMemo(() => (hex.match(/../g) ?? []).map((b) => parseInt(b, 16)), [hex]);
+  const box = useRef<HTMLPreElement>(null);
+  useEffect(() => {
+    if (!follow || !range || !box.current) return;
+    box.current.querySelector(`[data-i="${range[0]}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [follow, range]);
+  const on = (i: number) => range !== null && i >= range[0] && i < range[1];
+  const cls = (i: number) => (on(i) ? 'bg-amber-400/35 text-amber-100' : '');
+  const rows = [];
+  for (let start = 0; start < bytes.length; start += 16) {
+    const row = bytes.slice(start, start + 16);
+    rows.push(
+      <div key={start} className="whitespace-pre">
+        <span className="text-slate-600">{start.toString(16).padStart(4, '0')}  </span>
+        {row.map((b, j) => (
+          <React.Fragment key={j}>
+            <span data-i={start + j} className={cls(start + j)}>{b.toString(16).padStart(2, '0')}</span>
+            {j < 15 && <span className={on(start + j) && on(start + j + 1) ? 'bg-amber-400/35' : ''}> </span>}
+          </React.Fragment>
+        ))}
+        <span>{'   '.repeat(16 - row.length)}  </span>
+        {row.map((b, j) => (
+          <span key={j} data-i={start + j} className={`${cls(start + j)} text-slate-500`}>
+            {b >= 0x20 && b < 0x7f ? String.fromCharCode(b) : '.'}
+          </span>
+        ))}
+      </div>,
+    );
+  }
+  return (
+    <pre
+      ref={box}
+      onMouseOver={
+        onByte
+          ? (e) => {
+              // Los espacios entre bytes no cambian nada: así no parpadea al pasar de un byte al siguiente
+              const i = (e.target as HTMLElement).dataset.i;
+              if (i !== undefined) onByte(Number(i));
+            }
+          : undefined
+      }
+      onMouseLeave={onByte ? () => onByte(null) : undefined}
+      className="mt-1 max-h-48 overflow-auto rounded bg-slate-950 border border-slate-800 p-2 text-[11px] text-slate-400"
+    >
+      {rows}
+    </pre>
+  );
 };

@@ -213,6 +213,29 @@ class ControlTest(unittest.TestCase):
         self.assertEqual((m["type"], m["type_id"], m["hex"]), ("UNKNOWN", None, "0102"))
 
 
+class SpansTest(unittest.TestCase):
+    def test_subscribe_spans(self):
+        """Cada campo apunta a sus bytes, contando desde la cabecera; los nombres deducidos, a los del valor."""
+        ns = encode_varint(1) + encode_varint(3) + b"abc"
+        params = encode_varint(1) + encode_varint(0x22) + bytes([2])  # GROUP_ORDER = 2
+        body = encode_varint(9) + ns + encode_varint(2) + b"tn" + params
+        data = encode_varint(0x03) + len(body).to_bytes(2, "big") + body
+        (m,) = ControlDecoder("moqt-18").feed(data)
+        full = bytes.fromhex(m["head_hex"] + m["hex"])
+        sp = m["spans"]
+        self.assertEqual((sp["@type"], sp["@length"]), ([0, 1], [1, 3]))
+        self.assertEqual(full[slice(*sp["request_id"])], encode_varint(9))
+        self.assertEqual(full[slice(*sp["track_namespace"])], ns)
+        self.assertEqual(full[slice(*sp["track_name"])], encode_varint(2) + b"tn")
+        self.assertEqual(full[slice(*sp["parameters"])], params)
+        self.assertEqual(full[slice(*sp["parameters.0"])], encode_varint(0x22) + bytes([2]))
+        self.assertNotIn("@span", m["fields"]["parameters"][0])
+
+    def test_object_properties_have_no_spans(self):
+        props = moqt.decode_kvps(encode_varint(2) + encode_varint(5), scope="object")
+        self.assertNotIn("@span", props[0])
+
+
 class SubgroupTest(unittest.TestCase):
     # SUBGROUP_HEADER [D18 §11.4.2]: tipo 0x59 = FIRST_OBJECT (0x40) | 0x10 | END_OF_GROUP (0x08)
     # | PROPERTIES (0x01), modo de subgrupo 00 (subgrupo 0) y prioridad presente.

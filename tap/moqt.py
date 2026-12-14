@@ -111,10 +111,12 @@ def encode_varint(value: int, length: int | None = None) -> bytes:
 class Reader:
     """Cursor sobre un cuerpo completo (un mensaje de control, un bloque de propiedades)."""
 
-    def __init__(self, data: bytes, pos: int = 0, end: int | None = None):
+    def __init__(self, data: bytes, pos: int = 0, end: int | None = None, origin: int = 0):
         self.data = data
         self.pos = pos
         self.end = len(data) if end is None else end
+        self.origin = origin  # dónde empiezan estos bytes dentro del mensaje entero (para los rangos de cada campo)
+        self.mark = pos  # hasta dónde se ha asignado a algún campo (Fields)
 
     def empty(self) -> bool:
         return self.pos >= self.end
@@ -151,6 +153,47 @@ class Reader:
 
     def rest(self) -> bytes:
         return self.take(self.remaining())
+
+
+class Fields(dict):
+    """Campos de un mensaje que apuntan también qué bytes ocupa cada uno, como en Wireshark: el rango de un campo son
+    los bytes que el Reader ha leído desde el campo anterior. Los rangos van a `spans` por la ruta del campo
+    ("request_id", "parameters.0"), en bytes del mensaje entero (cabecera incluida).
+
+    Un campo que no lee nada (un nombre deducido del valor anterior, "*_name") toma el rango del anterior; uno
+    calculado a partir de varios (la ruta completa de un anuncio, por ejemplo) se queda sin rango."""
+
+    def __init__(self, r: "Reader", spans: dict):
+        super().__init__()
+        self.r = r
+        self.spans = spans
+        self.last: str | None = None
+
+    def __setitem__(self, key, value):
+        r = self.r
+        if r.pos > r.mark:
+            self.spans[str(key)] = [r.origin + r.mark, r.origin + r.pos]
+            self.last = str(key)
+        elif str(key).endswith("_name") and self.last is not None:
+            self.spans[str(key)] = self.spans[self.last]
+        r.mark = r.pos
+        super().__setitem__(key, value)
+
+
+SPAN = "@span"  # rango de una entrada de una lista (un parámetro, una propiedad); collect_spans lo saca a `spans`
+
+
+def collect_spans(value, spans: dict, path: str = "") -> None:
+    """Saca los rangos de las entradas anidadas (la clave SPAN) a `spans`, con su ruta, y los quita de los campos."""
+    if isinstance(value, dict):
+        span = value.pop(SPAN, None)
+        if span is not None and path:
+            spans[path] = span
+        for k, v in value.items():
+            collect_spans(v, spans, f"{path}.{k}" if path else str(k))
+    elif isinstance(value, list):
+        for i, v in enumerate(value):
+            collect_spans(v, spans, f"{path}.{i}" if path else str(i))
 
 
 def _text(raw: bytes):
@@ -459,7 +502,7 @@ def decode_filter(raw: bytes) -> dict:
     return out
 
 
-def decode_kvps(raw: bytes, names: dict | None = None, *, scope: str = "track", nested: bool = False) -> list:
+def decode_kvps(raw: bytes, names: dict | None = None, *, scope: str = "track", nested: bool = False, origin: int | None = None) -> list:
     """Key-Value-Pairs hasta el final de `raw` [D18 §1.4.3]: tipo en delta, par = varint,
     impar = longitud y bytes. Cada propiedad: id, nombre si se conoce y su valor.
 
@@ -468,7 +511,8 @@ def decode_kvps(raw: bytes, names: dict | None = None, *, scope: str = "track", 
     """
     if names is None:
         names = TRACK_PROPERTIES if scope == "track" else OBJECT_PROPERTIES
-    r = Reader(raw)
+    # Con origin (mensajes de control), cada entrada lleva su rango de bytes; las propiedades de objeto, no
+    r = Reader(raw, origin=origin or 0)
     out = []
     prev = 0
     first = True
@@ -490,9 +534,12 @@ def decode_kvps(raw: bytes, names: dict | None = None, *, scope: str = "track", 
                 value = r.bytes_()
                 entry["length"] = len(value)
                 if kid == IMMUTABLE and not nested:
-                    entry["properties"] = decode_kvps(value, names, scope=scope, nested=True)
+                    entry["properties"] = decode_kvps(value, names, scope=scope, nested=True,
+                                                    origin=None if origin is None else origin + r.pos - len(value))
                 else:
                     entry["value_hex"] = value.hex()
+            if origin is not None:
+                entry[SPAN] = [origin + start, origin + r.pos]
             out.append(entry)
         except Malformed as e:
             out.append({"error": str(e), "hex": bytes(raw[start:]).hex()})
@@ -512,9 +559,9 @@ def find_property(props: list, kid: int):
     return None
 
 
-def decode_setup_options(raw: bytes) -> list:
+def decode_setup_options(raw: bytes, origin: int = 0) -> list:
     """Opciones de SETUP: Key-Value-Pairs hasta el final del mensaje [D18 §10.3]."""
-    r = Reader(raw)
+    r = Reader(raw, origin=origin)
     out = []
     prev = 0
     first = True
@@ -539,6 +586,7 @@ def decode_setup_options(raw: bytes) -> list:
                     entry["token"] = decode_token(value)
                 else:
                     entry["value_hex"] = value.hex()
+            entry[SPAN] = [origin + start, origin + r.pos]
             out.append(entry)
         except Malformed as e:
             out.append({"error": str(e), "hex": bytes(raw[start:]).hex()})
@@ -554,12 +602,14 @@ def decode_parameters(r: Reader) -> tuple[list, bool]:
     count = r.varint()
     prev = 0
     for i in range(count):
+        start = r.pos
         delta = r.varint()
         kid = delta if i == 0 else prev + delta
         prev = kid
         known = MESSAGE_PARAMETERS.get(kid)
         if known is None:
-            out.append({"id": kid, "id_hex": _hexid(kid), "name": None, "error": "parámetro desconocido: sin longitud, no se puede saltar"})
+            out.append({"id": kid, "id_hex": _hexid(kid), "name": None, "error": "parámetro desconocido: sin longitud, no se puede saltar",
+                        SPAN: [r.origin + start, r.origin + r.pos]})
             return out, False
         name, enc = known
         entry: dict = {"id": kid, "id_hex": _hexid(kid), "name": name}
@@ -582,6 +632,7 @@ def decode_parameters(r: Reader) -> tuple[list, bool]:
                 entry["value"] = decode_filter(value)
             else:
                 entry["value_hex"] = value.hex()
+        entry[SPAN] = [r.origin + start, r.origin + r.pos]
         out.append(entry)
     return out, True
 
@@ -601,11 +652,13 @@ def _params_into(f: dict, r: Reader) -> bool:
 
 def _props_into(f: dict, r: Reader) -> None:
     """Track Properties: lo que queda del mensaje [D18 §2.5]."""
-    f["track_properties"] = decode_kvps(r.rest(), TRACK_PROPERTIES, scope="track")
+    origin = r.origin + r.pos
+    f["track_properties"] = decode_kvps(r.rest(), TRACK_PROPERTIES, scope="track", origin=origin)
 
 
 def _m_setup(r: Reader, f: dict) -> None:
-    f["options"] = decode_setup_options(r.rest())
+    origin = r.origin + r.pos
+    f["options"] = decode_setup_options(r.rest(), origin=origin)
 
 
 def _m_goaway(r: Reader, f: dict) -> None:
@@ -736,22 +789,30 @@ _DECODERS_18 = {
 }
 
 
-def decode_message_18(type_id: int, payload: bytes) -> tuple[dict, str | None]:
+def decode_message_18(type_id: int, payload: bytes, origin: int = 0, spans: dict | None = None) -> tuple[dict, str | None]:
     """Campos de un mensaje del draft 18. Devuelve (campos, error). Con error, los campos son los
-    que se llegaron a leer, todos reales; el resto queda en `undecoded_hex`."""
+    que se llegaron a leer, todos reales; el resto queda en `undecoded_hex`. Con `spans`, apunta ahí el rango de
+    bytes de cada campo (Fields), contando desde `origin`, donde empieza el cuerpo dentro del mensaje."""
     fn = _DECODERS_18.get(type_id)
     if fn is None:
         return {}, None
-    r = Reader(payload)
-    f: dict = {}
+    r = Reader(payload, origin=origin)
+    spans = {} if spans is None else spans
+    f = Fields(r, spans)
+    err = None
     try:
         fn(r, f)
     except Malformed as e:
-        f["undecoded_hex"] = bytes(payload[r.pos :]).hex()
-        return f, str(e)
-    if not r.empty():
+        # Desde el último campo completo: lo que se leyó a medias tampoco se pudo interpretar
+        start = r.mark
+        r.pos = r.end
+        f["undecoded_hex"] = bytes(payload[start:]).hex()
+        err = str(e)
+    if err is None and not r.empty():
         f["trailing_hex"] = r.rest().hex()
-    return f, None
+    out = dict(f)
+    collect_spans(out, spans)
+    return out, err
 
 
 class ControlDecoder:
@@ -794,6 +855,7 @@ class ControlDecoder:
         buf = self.buf
         try:
             type_id, pos = read_varint(buf, 0)
+            self._type_len = pos
             if self.framing == "u16":
                 if pos + 2 > len(buf):
                     return None
@@ -806,6 +868,7 @@ class ControlDecoder:
         if pos + length > len(buf):
             return None
         payload = bytes(buf[pos : pos + length])
+        self._head = bytes(buf[:pos])
         consumed = pos + length
         del buf[:consumed]
         msg: dict = {
@@ -815,10 +878,12 @@ class ControlDecoder:
             "fields": {},
             "hex": payload.hex(),
             "offset": self.offset,
+            "head_hex": self._head.hex(),
+            "spans": {"@type": [0, self._type_len], "@length": [self._type_len, len(self._head)]},
         }
         self.offset += consumed
         if self.draft == 18:
-            fields, err = decode_message_18(type_id, payload)
+            fields, err = decode_message_18(type_id, payload, origin=len(self._head), spans=msg["spans"])
             msg["fields"] = fields
             if err:
                 msg["error"] = err
