@@ -3,6 +3,7 @@ import { ArrowLeft, Gauge, Play, Save, Square } from 'lucide-react';
 import { SettingsButton, SettingsModal } from './SettingsModal';
 import { LoadPreview } from './LoadPreview';
 import { LoadAgentsPanel } from './LoadAgentsPanel';
+import { RelayHostsPanel } from './RelayHostsPanel';
 import type { LoadConfig, LoadState } from '../types';
 import { locale, t } from '../lib/i18n';
 
@@ -236,6 +237,14 @@ export const LoadCampaignPage: React.FC = () => {
             agents={state.agents}
             publishing={publishing}
             onChange={(agents) => setState((prev) => (prev ? { ...prev, agents } : prev))}
+            apiError={apiError}
+          />
+        )}
+
+        {state && (
+          <RelayHostsPanel
+            state={state.relay_hosts}
+            onChange={(relay_hosts) => setState((prev) => (prev ? { ...prev, relay_hosts } : prev))}
             apiError={apiError}
           />
         )}

@@ -173,6 +173,78 @@ export interface LoadState {
   stream: { renditions: Rendition[]; audio: boolean; fps: number; gop_size: number; source: string };
   log: string[];
   agents: LoadAgentsState;
+  relay_hosts: RelayHostsState;
+}
+
+// Muestreadores del relay y escalones de carga (GET /api/load/relay-hosts)
+export interface RelayStats {
+  mean: number;
+  max: number;
+}
+
+export interface RelaySummary {
+  samples: number;
+  expected: number;
+  coverage: number | null;
+  comm: string | null;
+  pids: number[];
+  cpu_pct: RelayStats | null;
+  thread_max_pct: RelayStats | null;
+  threads_busy_max: number | null;
+  rss_mb: RelayStats | null;
+  rx_mbps: RelayStats | null;
+  tx_mbps: RelayStats | null;
+  sock_drops: number | null;
+  udp_rcvbuf_errors: number | null;
+  udp_sndbuf_errors: number | null;
+  udp_in_errors: number | null;
+  net_drops: number | null;
+  cgroup_throttled: number | null;
+  cgroup_throttled_ms: number | null;
+  machine_throttled: number | null;
+  cpu_psi_ms: number | null;
+  host_cpu_busy_pct: RelayStats | null;
+  mem_avail_mb_min: number | null;
+  self_cpu_pct: RelayStats | null;
+}
+
+export interface RelayHost {
+  name: string;
+  connected: boolean;
+  seen_ms: number | null;
+  ip: string | null;
+  info: {
+    relay?: string | null;
+    port?: number;
+    pid?: number | null;
+    comm?: string | null;
+    cpus?: number;
+    mem_mb?: number;
+    samples?: number;
+    last?: { cpu_pct: number | null; rss_mb: number | null; thread_max_pct: number | null; self: { cpu_pct: number | null; rss_mb: number | null } } | null;
+  };
+  offset_ms: number | null;
+  rtt_ms: number | null;
+  last_upload: { step: string; samples: number; t_ms: number } | null;
+  matches: boolean; // muestrea el relay configurado (o no dice cuál)
+}
+
+export interface LoadStep {
+  id: string;
+  started_ms: number;
+  ended_ms: number | null;
+  target: LoadTarget;
+  relay_url: string | null;
+  uploads: Record<string, { id: string; state: 'pending' | 'receiving' | 'done' | 'expired'; samples: number | null }>;
+  relay: Record<string, RelaySummary>;
+  interrupted?: boolean;
+}
+
+export interface RelayHostsState {
+  hosts: RelayHost[];
+  steps: LoadStep[];
+  current: string | null;
+  timeout_s: number;
 }
 
 // Generadores de carga (GET /api/load/agents; docs/load-testing.md)

@@ -109,6 +109,9 @@ class Agents:
         # Los pone main.py: relay y namespace de la rama de carga, y si está publicando
         self.load_config = lambda: {"relay_url": "", "namespace": ""}
         self.load_publishing = lambda: False
+        # Los pone main.py: escalones (relayhost.on_target) e informes de los generadores (relayhost.on_reports)
+        self.on_target = lambda target, shares: None
+        self.on_reports = lambda name, lines: None
         self.load()
 
     @staticmethod
@@ -146,6 +149,7 @@ class Agents:
                 raise KeyError(", ".join(unknown))
             self.target = target
             self.save()
+            self.on_target(target.model_dump(), self.shares(time.time()))
             logger.info(f"Carga: objetivo {'activo' if target.active else 'parado'}, {target.flows} flujos, "
                         f"{target.quality}, permanencia {target.dwell_s} s, semilla {target.seed}")
             return target
@@ -156,6 +160,7 @@ class Agents:
             if self.target.active:
                 self.target.active = False
                 self.save()
+                self.on_target(self.target.model_dump(), {})
                 logger.info("Carga: objetivo parado")
 
     def alive(self, agent: dict, now: float) -> bool:
@@ -214,6 +219,7 @@ class Agents:
                 agent["log"].clear()
             agent["rivals"] = {k: v for k, v in agent["rivals"].items() if k != beat.agent_id and now - v["seen"] < AGENT_TIMEOUT_S}
             agent.update(id=beat.agent_id, seen=now, info=beat.info, ip=ip)
+            self.on_reports(beat.name, [line for line in beat.lines if line.get("type") in ("start", "stats")])
             for line in beat.lines:
                 kind = line.get("type")
                 if kind == "start":

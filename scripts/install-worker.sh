@@ -17,9 +17,19 @@
 # (moq-loadgen-agent), que descarga moq-loadgen del orquestador y lo controla. Puede convivir con un trabajador:
 #   curl -fsSL https://testbed.ejemplo.org/api/worker/install.sh | bash -s -- --name lxc-carga1 --role loadgen
 #
+# Con --role relay-host instala el muestreador en la máquina de un relay (servicio moq-relay-host): lee /proc y el cgroup
+# del relay cada segundo y sube las muestras al terminar cada escalón. Va como root (lee los descriptores del proceso del
+# relay) pero con prioridad idle de CPU y de disco, para no quitarle nada al relay; --cpu N lo fija a ese núcleo:
+#   curl -fsSL https://testbed.ejemplo.org/api/worker/install.sh | bash -s -- --name relay1 --role relay-host \
+#     --relay https://relay.example.org --relay-port 443
+#
 # Opciones:
 #   --name NOMBRE    nombre con el que se anuncia (obligatorio): letras, cifras, punto, guion y guion bajo
-#   --role PAPEL     probe (trabajador de campañas, por defecto) o loadgen (generador de carga)
+#   --role PAPEL     probe (trabajador de campañas, por defecto), loadgen (generador de carga) o relay-host
+#                    (muestreador de la máquina de un relay)
+#   --relay URL      con relay-host: el relay que muestrea (las muestras se piden para los escalones de ese relay)
+#   --relay-port N   con relay-host: puerto UDP del relay (por defecto 443)
+#   --cpu N          con relay-host: núcleo al que se fija el muestreador (por defecto, ninguno)
 #   --url URL        orquestador (por defecto, el que sirvió este instalador)
 #   --desktop        PC con pantalla: servicio del usuario que lo ejecuta, en su sesión gráfica (sin root)
 #   --display        instala Xvfb y le da pantalla a Chrome, para poder abrirlo en una ventana en quiosco
@@ -41,6 +51,9 @@ NO_SANDBOX=0
 SOFTWARE_DECODE=0
 PORT=""
 ROLE=probe
+RELAY=""
+RELAY_PORT=443
+CPU=""
 DIR=/opt/moq-worker
 USER_NAME=moq-worker
 XVFB_DISPLAY=":99"
@@ -60,6 +73,9 @@ while [ $# -gt 0 ]; do
     --software-decode) SOFTWARE_DECODE=1; shift ;;
     --port) PORT="${2:-}"; shift 2 ;;
     --role) ROLE="${2:-}"; shift 2 ;;
+    --relay) RELAY="${2:-}"; shift 2 ;;
+    --relay-port) RELAY_PORT="${2:-}"; shift 2 ;;
+    --cpu) CPU="${2:-}"; shift 2 ;;
     -h|--help) sed -n '2,30p' "$0" 2>/dev/null || true; exit 0 ;;
     *) die "opción desconocida: $1 (--help para verlas)" ;;
   esac
@@ -71,12 +87,15 @@ URL="${URL%/}"
 [[ "$URL" =~ ^https?://[^/]+$ ]] || die "--url no válida: $URL (p. ej. https://testbed.ejemplo.org)"
 [[ "$SCREEN" =~ ^[0-9]+x[0-9]+$ ]] || die "--screen no válido: $SCREEN"
 [ -z "$PORT" ] || [[ "$PORT" =~ ^[0-9]+$ ]] || die "--port no válido: $PORT"
-[ "$ROLE" = probe ] || [ "$ROLE" = loadgen ] || die "--role no válido: $ROLE (probe o loadgen)"
+case "$ROLE" in probe|loadgen|relay-host) ;; *) die "--role no válido: $ROLE (probe, loadgen o relay-host)" ;; esac
+[[ "$RELAY_PORT" =~ ^[0-9]+$ ]] || die "--relay-port no válido: $RELAY_PORT"
+[ -z "$CPU" ] || [[ "$CPU" =~ ^[0-9]+$ ]] || die "--cpu no válido: $CPU"
+[ -z "$RELAY" ] || [[ "$RELAY" =~ ^(https|moqt)://[^[:space:]]+$ ]] || die "--relay no válido: $RELAY"
 command -v apt-get > /dev/null || die "solo Debian o Ubuntu (apt-get)"
-[ "$ROLE" = loadgen ] || [ "$(dpkg --print-architecture)" = amd64 ] || die "Google Chrome para Linux solo se publica para amd64"
+[ "$ROLE" != probe ] || [ "$(dpkg --print-architecture)" = amd64 ] || die "Google Chrome para Linux solo se publica para amd64"
 [ -d /run/systemd/system ] || die "hace falta systemd para el servicio"
-if [ "$ROLE" = loadgen ]; then
-  [ "$DESKTOP" = 0 ] && [ "$WITH_DISPLAY" = 0 ] || die "--role loadgen no usa pantalla: sin --desktop ni --display"
+if [ "$ROLE" != probe ]; then
+  [ "$DESKTOP" = 0 ] && [ "$WITH_DISPLAY" = 0 ] || die "--role $ROLE no usa pantalla: sin --desktop ni --display"
 fi
 if [ "$DESKTOP" = 1 ]; then
   [ "$(id -u)" != 0 ] || die "con --desktop, ejecútalo con tu usuario, sin sudo: el servicio será de ese usuario y usará su pantalla"
@@ -110,6 +129,51 @@ else
   as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -q nodejs
 fi
 NODE=$(command -v node)
+
+if [ "$ROLE" = relay-host ]; then
+  step "Script del muestreador, de $URL"
+  install -d -m 755 "$DIR"
+  curl_flags=(-fsSL)
+  [ "$INSECURE" = 1 ] && curl_flags+=(-k)
+  curl "${curl_flags[@]}" -o "$DIR/campaign-worker.mjs.part" "$URL/api/worker/campaign-worker.mjs"
+  mv "$DIR/campaign-worker.mjs.part" "$DIR/campaign-worker.mjs"
+  "$NODE" --check "$DIR/campaign-worker.mjs"
+  install -d -m 700 /var/lib/moq-relay-host
+  step "Servicio de systemd (moq-relay-host)"
+  RH_ARGS="--role relay-host --url $URL --name $NAME --relay-port $RELAY_PORT --samples-dir /var/lib/moq-relay-host"
+  [ -n "$RELAY" ] && RH_ARGS="$RH_ARGS --relay $RELAY"
+  cat > /etc/systemd/system/moq-relay-host.service << EOF
+[Unit]
+Description=Muestreador del relay moq-initial-comparison ($NAME, UDP $RELAY_PORT, $URL)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+# root: lee /proc/<pid>/fd del relay para encontrarlo por su puerto. Con prioridad idle de CPU y de disco: solo usa lo
+# que el relay no quiere
+ExecStart=$NODE $DIR/campaign-worker.mjs $RH_ARGS
+WorkingDirectory=/var/lib/moq-relay-host
+CPUSchedulingPolicy=idle
+Nice=19
+IOSchedulingClass=idle
+$([ -n "$CPU" ] && echo "CPUAffinity=$CPU")
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable moq-relay-host.service > /dev/null
+  systemctl restart moq-relay-host.service
+  step "Hecho"
+  echo "Muestreador $NAME instalado contra $URL (relay en UDP $RELAY_PORT${RELAY:+, $RELAY}; Node $($NODE --version))."
+  echo "Aparecerá en la página $URL/load en unos segundos; las muestras se guardan 24 h en /var/lib/moq-relay-host."
+  echo "Registro:  journalctl -u moq-relay-host -f"
+  exit 0
+fi
 
 if [ "$ROLE" = loadgen ]; then
   step "Usuario $USER_NAME"

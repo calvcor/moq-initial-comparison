@@ -362,9 +362,9 @@ moq-initial-comparison/
 │   └── server.mjs                # mediasoup application: RTP ingest and WebSocket signalling
 ├── loadgen/                      # moq-loadgen (Rust): empty viewers against an external relay (load-testing.md)
 ├── scripts/
-│   ├── campaign-worker.mjs       # Campaign worker in headless Chrome; with --role loadgen, a load-generator agent
+│   ├── campaign-worker.mjs       # Campaign worker in headless Chrome; --role loadgen, load generator; --role relay-host, relay sampler
 │   ├── deploy.sh                 # Updates a server over SSH (git bundle, rebuilds what changed)
-│   ├── install-worker.sh         # Installer of an independent worker or a load generator
+│   ├── install-worker.sh         # Installer of an independent worker, a load generator or a relay sampler
 │   └── l2a-units-experiment.mjs  # Declared dash.js L2A experiment, outside the dashboard
 ├── server/
 │   ├── Dockerfile                # Orchestrator: Python, FFmpeg, moq-cli, vmaf, and the moq-loadgen it serves
@@ -375,6 +375,7 @@ moq-initial-comparison/
 │       ├── tsgate.py             # MPEG-TS gate: IDR start, continuity, frame times
 │       ├── load.py               # Load-testing branch: stream mode, external relay, publisher command
 │       ├── loadagents.py         # Load generators: registry, heartbeat, desired state, split of N
+│       ├── relayhost.py          # Relay samplers and load steps: uploads at the end of each step, relay summary
 │       ├── origin.py             # In-memory LL-DASH origin, AST calibration, UTCTiming rewrite
 │       ├── rtprelay.py           # RTP relay to mediasoup, optional pacer
 │       ├── trace.py              # Per-frame stage times for the latency breakdown

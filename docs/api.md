@@ -234,6 +234,12 @@ The branch that publishes the stream to an external relay for load tests. Detail
 | `DELETE /api/load/agents/{name}` | Removes a disconnected generator from the registry |
 | `POST /api/load/agents/heartbeat` | Heartbeat of a load-generator agent; answers what it should generate |
 | `GET /api/load/agents/binary` | The `moq-loadgen` binary served to the agents |
+| `POST /api/load/relay-hosts/heartbeat` | Heartbeat of a relay sampler (every 10 s); answers the uploads requested |
+| `POST /api/load/relay-hosts/upload` | A step's relay samples, uploaded when the step closes |
+| `GET /api/load/relay-hosts` | Relay samplers and the last steps with their relay summaries |
+| `DELETE /api/load/relay-hosts/{name}` | Removes a disconnected sampler from the registry |
+| `GET /api/load/steps/{id}` | A load step: target, times, uploads and relay summary |
+| `GET /api/load/steps/{id}/relay/{name}` | A step's relay samples |
 
 ## MoQ inspector
 

@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 
 from . import i18n, inspector, load, moqauth, qoe, source, trace, versions
 from .loadagents import Heartbeat as LoadAgentBeat, LoadTarget, agents as load_agents, BINARY as LOADGEN_BINARY
+from .relayhost import HostBeat, HostUpload, relay_hosts
 from .campaign import WORKER_NAME, campaigns
 from . import compare as campaign_compare
 from . import analysis as campaign_analysis
@@ -1040,6 +1041,7 @@ def load_view() -> dict:
                    "fps": current_config.fps, "gop_size": current_config.gop_size, "source": current_config.source},
         "log": load.log_tail(LOAD_LOG),
         "agents": load_agents.view(),
+        "relay_hosts": relay_hosts.view(),
     }
 
 @app.get("/api/load")
@@ -1133,6 +1135,50 @@ def get_loadgen_binary():
         raise HTTPException(status_code=404, detail="La imagen no tiene moq-loadgen: reconstruye el orquestador")
     return FileResponse(LOADGEN_BINARY, media_type="application/octet-stream", filename="moq-loadgen",
                         headers={"X-Loadgen-Version": load_agents.binary["version"]})
+
+# --- Muestreadores del relay y escalones (docs/load-testing.md) ---
+
+@app.post("/api/load/relay-hosts/heartbeat")
+def relay_host_heartbeat(beat: HostBeat, request: Request):
+    """Latido lento del muestreador (cada 10 s, sin datos): responde la hora del orquestador y las subidas pendientes."""
+    return relay_hosts.heartbeat(beat, client_ip(request))
+
+@app.post("/api/load/relay-hosts/upload")
+def relay_host_upload(up: HostUpload):
+    """Muestras del relay de un escalón, en trozos; con last, se guardan y se resumen."""
+    try:
+        return relay_hosts.upload(up)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"Subida desconocida: {up.upload_id}")
+
+@app.get("/api/load/relay-hosts")
+def get_relay_hosts():
+    return relay_hosts.view()
+
+@app.delete("/api/load/relay-hosts/{name}")
+def delete_relay_host(name: str):
+    try:
+        relay_hosts.forget(name)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"Muestreador desconocido: {name}")
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return relay_hosts.view()
+
+@app.get("/api/load/steps/{sid}")
+def get_load_step(sid: str):
+    try:
+        return relay_hosts.step(sid)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"Escalón desconocido: {sid}")
+
+@app.get("/api/load/steps/{sid}/relay/{name}")
+def get_load_step_relay(sid: str, name: str):
+    """Las muestras del relay de un escalón, con su hora en el reloj del orquestador (server_t_ms)."""
+    try:
+        return relay_hosts.relay_samples(sid, name)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"Sin muestras de {name} en el escalón {sid}")
 
 @app.post("/api/load/stop")
 def post_load_stop():
@@ -2030,6 +2076,9 @@ def on_startup():
     campaigns.load()
     load_agents.load_config = lambda: load.state.config.model_dump()
     load_agents.load_publishing = lambda: load.state.active and alive("load_pipeline")
+    relay_hosts.load_config = lambda: load.state.config.model_dump()
+    load_agents.on_target = relay_hosts.on_target
+    load_agents.on_reports = relay_hosts.on_reports
     campaigns.read_counters = lambda: (router_call() or {}).get("stats")
     campaigns.read_source_lag = lambda from_ms, to_ms: trace.frame_log.source_lag(from_ms, to_ms) if alive("master_source") else None
     threading.Thread(target=campaigns.scheduler, daemon=True).start()

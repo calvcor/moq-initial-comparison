@@ -27,10 +27,19 @@
 // con las líneas JSON del binario y le pasa por su entrada estándar lo que el orquestador quiere que genere (flujos,
 // modelo de calidades). Necesita --name. --loadgen-bin RUTA usa un binario local en vez del del orquestador (p. ej. en
 // macOS, para el que no se sirve ninguno). Sin orquestador durante 10 s, cierra los flujos.
+// --role relay-host: muestreador de la máquina de un relay (docs/load-testing.md), solo Linux. Lee cada segundo /proc y
+// el cgroup del proceso que tiene abierto el puerto UDP del relay (--relay-port, 443; o --relay-pid), guarda las muestras
+// en un fichero local (--samples-dir) y las sube al orquestador al terminar cada escalón: durante la prueba solo late
+// cada 10 s, sin datos, para no cargar la máquina medida. Conviene que corra con prioridad idle (el instalador lo hace).
+// --relay URL dice de qué relay es (por su nombre de máquina); sin ella, sirve para cualquiera.
 // Necesita Node 22 (WebSocket y fetch globales). En macOS impide que el equipo se duerma mientras corre.
 // Ctrl+C cierra Chrome y borra su perfil desechable.
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync,
+  unlinkSync, writeFileSync,
+} from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { cpus, homedir, tmpdir, totalmem } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -48,8 +57,9 @@ const NAME = typeof args.name === 'string' ? args.name : null;
 if (NAME && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(NAME)) throw new Error(`--name no válido: ${NAME}`);
 const SOFTWARE_DECODE = !!args['software-decode'];
 const ROLE = args.role === undefined ? 'probe' : String(args.role);
-if (!['probe', 'loadgen'].includes(ROLE)) throw new Error(`--role no válido: ${ROLE} (probe o loadgen)`);
-if (ROLE === 'loadgen' && !NAME) throw new Error('--role loadgen necesita --name');
+if (!['probe', 'loadgen', 'relay-host'].includes(ROLE)) throw new Error(`--role no válido: ${ROLE} (probe, loadgen o relay-host)`);
+if (ROLE !== 'probe' && !NAME) throw new Error(`--role ${ROLE} necesita --name`);
+if (ROLE === 'relay-host' && process.platform !== 'linux') throw new Error('--role relay-host solo funciona en Linux (lee /proc)');
 // Hay pantalla donde abrir una ventana
 const HAS_DISPLAY = process.platform === 'darwin' || !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
 // Modo de Chrome del trabajador independiente: headless al empezar, y el que pida la campaña después
@@ -496,7 +506,377 @@ async function loadgenMain() {
   }
 }
 
-(ROLE === 'loadgen' ? loadgenMain() : main()).catch((e) => {
+// --- Muestreador del relay (--role relay-host) ---
+
+const RELAY_PORT = Number(args['relay-port'] || 443);
+const RELAY_PID = args['relay-pid'] ? Number(args['relay-pid']) : null;
+const RELAY_URL = typeof args.relay === 'string' ? args.relay : null;
+const SAMPLES_DIR = typeof args['samples-dir'] === 'string' ? args['samples-dir'] : join(homedir(), '.moq-relay-host');
+const SAMPLE_MS = 1000;
+// Hilos: cada 5 muestras (con muchos hilos es lo más caro)
+const THREADS_EVERY = 5;
+const HOST_BEAT_MS = 10_000;
+// Muestras en memoria (2 h) y en disco (ficheros por hora, 24 h)
+const RING = 7200;
+const KEEP_FILES_H = 24;
+const UPLOAD_CHUNK = 1800;
+
+const readText = (path) => {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return null;
+  }
+};
+
+// Sockets UDP de una tabla de /proc/.../net/udp{,6} en el puerto: inodo, colas y descartes
+function udpSockets(text, port) {
+  const out = [];
+  for (const line of (text ?? '').split('\n').slice(1)) {
+    const f = line.trim().split(/\s+/);
+    if (f.length < 13) continue;
+    if (parseInt(f[1].split(':')[1], 16) !== port) continue;
+    const [tx, rx] = f[4].split(':').map((h) => parseInt(h, 16));
+    out.push({ inode: f[9], tx_queue: tx, rx_queue: rx, drops: Number(f[12]) || 0 });
+  }
+  return out;
+}
+
+// El proceso que tiene abierto el puerto UDP: busca los inodos en la tabla de cada espacio de red (una vez por espacio) y
+// su dueño en /proc/<pid>/fd. Solo al empezar o si el proceso desaparece: recorrer los fd de todos es lo caro
+function findRelay(port) {
+  if (RELAY_PID) return existsSync(`/proc/${RELAY_PID}`) ? RELAY_PID : null;
+  const pids = readdirSync('/proc').filter((d) => /^\d+$/.test(d));
+  const seenNs = new Set();
+  const inodes = new Set();
+  for (const pid of pids) {
+    let ns;
+    try {
+      ns = readlinkSync(`/proc/${pid}/ns/net`);
+    } catch {
+      continue;
+    }
+    if (seenNs.has(ns)) continue;
+    seenNs.add(ns);
+    for (const table of ['udp', 'udp6']) for (const s of udpSockets(readText(`/proc/${pid}/net/${table}`), port)) inodes.add(`socket:[${s.inode}]`);
+  }
+  if (!inodes.size) return null;
+  for (const pid of pids) {
+    let fds;
+    try {
+      fds = readdirSync(`/proc/${pid}/fd`);
+    } catch {
+      continue;
+    }
+    for (const fd of fds) {
+      try {
+        if (inodes.has(readlinkSync(`/proc/${pid}/fd/${fd}`))) return Number(pid);
+      } catch {}
+    }
+  }
+  return null;
+}
+
+function keyValues(text) {
+  const out = {};
+  for (const line of (text ?? '').split('\n')) {
+    const [k, ...rest] = line.trim().split(/\s+/);
+    if (k && rest.length === 1) out[k] = Number(rest[0]);
+  }
+  return out;
+}
+
+// Contadores de la línea Udp de /proc/.../net/snmp (cabecera y valores en dos líneas)
+function snmpUdp(text) {
+  const lines = (text ?? '').split('\n').filter((l) => l.startsWith('Udp:'));
+  if (lines.length < 2) return null;
+  const keys = lines[0].split(/\s+/).slice(1);
+  const values = lines[1].split(/\s+/).slice(1).map(Number);
+  return Object.fromEntries(keys.map((k, i) => [k, values[i]]));
+}
+
+// Bytes, paquetes y descartes de todas las interfaces menos lo, en el espacio de red del relay
+function netDev(text) {
+  const out = { rx_bytes: 0, rx_packets: 0, rx_drop: 0, tx_bytes: 0, tx_packets: 0, tx_drop: 0 };
+  for (const line of (text ?? '').split('\n').slice(2)) {
+    const [iface, rest] = line.split(':');
+    if (!rest || iface.trim() === 'lo') continue;
+    const f = rest.trim().split(/\s+/).map(Number);
+    out.rx_bytes += f[0]; out.rx_packets += f[1]; out.rx_drop += f[3];
+    out.tx_bytes += f[8]; out.tx_packets += f[9]; out.tx_drop += f[11];
+  }
+  return out;
+}
+
+const psiTotal = (text) => {
+  const m = /^some .*total=(\d+)/m.exec(text ?? '');
+  return m ? Number(m[1]) : null;
+};
+
+function cgroupRaw(dir) {
+  if (!dir) return null;
+  const stat = keyValues(readText(`${dir}/cpu.stat`));
+  if (stat.usage_usec === undefined) return null;
+  const mem = readText(`${dir}/memory.current`);
+  return {
+    usage_usec: stat.usage_usec, nr_throttled: stat.nr_throttled ?? 0, throttled_usec: stat.throttled_usec ?? 0,
+    cpu_max: (readText(`${dir}/cpu.max`) ?? '').trim() || null, mem_bytes: mem ? Number(mem) : null,
+    cpu_psi_us: psiTotal(readText(`${dir}/cpu.pressure`)), mem_psi_us: psiTotal(readText(`${dir}/memory.pressure`)),
+  };
+}
+
+function hostCpu() {
+  const f = (readText('/proc/stat') ?? '').split('\n')[0].trim().split(/\s+/).slice(1).map(Number);
+  const idle = (f[3] || 0) + (f[4] || 0);
+  return { total: f.reduce((a, b) => a + b, 0), idle };
+}
+
+// Una lectura en bruto (contadores acumulados); la muestra son las diferencias con la anterior
+function readRaw(pid, withThreads) {
+  const stat = readText(`/proc/${pid}/stat`);
+  if (!stat) return null;
+  const close = stat.lastIndexOf(')');
+  const comm = stat.slice(stat.indexOf('(') + 1, close);
+  const f = stat.slice(close + 2).split(' ');
+  const status = readText(`/proc/${pid}/status`) ?? '';
+  const field = (name) => Number((new RegExp(`^${name}:\\s+(\\d+)`, 'm').exec(status) ?? [])[1] ?? NaN);
+  const socks = [...udpSockets(readText(`/proc/${pid}/net/udp`), RELAY_PORT), ...udpSockets(readText(`/proc/${pid}/net/udp6`), RELAY_PORT)];
+  const cgLine = (readText(`/proc/${pid}/cgroup`) ?? '').split('\n').find((l) => l.startsWith('0::'));
+  const cgDir = cgLine ? `/sys/fs/cgroup${cgLine.slice(3).replace(/\/$/, '')}` : null;
+  let threads = null;
+  if (withThreads) {
+    threads = {};
+    try {
+      for (const tid of readdirSync(`/proc/${pid}/task`)) {
+        const t = readText(`/proc/${pid}/task/${tid}/stat`);
+        if (!t) continue;
+        const g = t.slice(t.lastIndexOf(')') + 2).split(' ');
+        threads[tid] = Number(g[11]) + Number(g[12]);
+      }
+    } catch {}
+  }
+  const mem = keyValues((readText('/proc/meminfo') ?? '').replace(/:/g, '').replace(/ kB/g, ''));
+  return {
+    mono: performance.now(), t_ms: Date.now(), pid, comm,
+    ticks: Number(f[11]) + Number(f[12]), threads_n: Number(f[17]), rss_kb: field('VmRSS'),
+    ctx_vol: field('voluntary_ctxt_switches'), ctx_invol: field('nonvoluntary_ctxt_switches'),
+    sockets: socks.length, rx_queue: socks.reduce((a, s) => a + s.rx_queue, 0), tx_queue: socks.reduce((a, s) => a + s.tx_queue, 0),
+    sock_drops: socks.reduce((a, s) => a + s.drops, 0),
+    udp: snmpUdp(readText(`/proc/${pid}/net/snmp`)), dev: netDev(readText(`/proc/${pid}/net/dev`)),
+    cg: cgroupRaw(cgDir), cg_path: cgLine ? cgLine.slice(3) : null, root_cg: cgDir === '/sys/fs/cgroup' ? null : cgroupRaw('/sys/fs/cgroup'),
+    host: hostCpu(), load1: Number((readText('/proc/loadavg') ?? '').split(' ')[0]), mem_avail_kb: mem.MemAvailable ?? null,
+    threads, self_cpu_us: process.cpuUsage().user + process.cpuUsage().system, self_rss: process.memoryUsage().rss,
+  };
+}
+
+let clkTck = 100;
+try {
+  clkTck = Number(execFileSync('getconf', ['CLK_TCK']).toString().trim()) || 100;
+} catch {}
+
+function sampleFrom(prev, cur, lastThreads) {
+  const dt = (cur.mono - prev.mono) / 1000;
+  const d = (a, b) => (a === null || a === undefined || b === null || b === undefined || Number.isNaN(a) || Number.isNaN(b) ? null : a - b);
+  const rate = (a, b, k = 1) => {
+    const v = d(a, b);
+    return v === null ? null : (v * k) / dt;
+  };
+  const r1 = (v) => (v === null ? null : Math.round(v * 10) / 10);
+  const cg = (c, p) =>
+    c && p
+      ? {
+          cpu_pct: r1(rate(c.usage_usec, p.usage_usec, 1e-4)), throttled: d(c.nr_throttled, p.nr_throttled),
+          throttled_ms: r1(d(c.throttled_usec, p.throttled_usec) / 1000), cpu_max: c.cpu_max,
+          mem_mb: c.mem_bytes === null ? null : r1(c.mem_bytes / 1048576),
+          cpu_psi_ms: r1(d(c.cpu_psi_us, p.cpu_psi_us) / 1000), mem_psi_ms: r1(d(c.mem_psi_us, p.mem_psi_us) / 1000),
+        }
+      : null;
+  let threadMax = null;
+  let threadsBusy = null;
+  if (cur.threads && lastThreads) {
+    const tdt = (cur.mono - lastThreads.mono) / 1000;
+    const pcts = Object.entries(cur.threads)
+      .filter(([tid]) => lastThreads.threads[tid] !== undefined)
+      .map(([tid, v]) => ((v - lastThreads.threads[tid]) / clkTck / tdt) * 100);
+    threadMax = pcts.length ? r1(Math.max(...pcts)) : null;
+    threadsBusy = pcts.filter((p) => p > 90).length;
+  }
+  const hostTotal = d(cur.host.total, prev.host.total);
+  return {
+    type: 'relay', t_ms: cur.t_ms, interval_s: Math.round(dt * 1000) / 1000, pid: cur.pid, comm: cur.comm,
+    cpu_pct: r1(rate(cur.ticks, prev.ticks, 100 / clkTck)), threads: cur.threads_n, thread_max_pct: threadMax, threads_busy: threadsBusy,
+    rss_mb: r1(cur.rss_kb / 1024), ctx_invol: d(cur.ctx_invol, prev.ctx_invol), ctx_vol: d(cur.ctx_vol, prev.ctx_vol),
+    sockets: cur.sockets, rx_queue: cur.rx_queue, tx_queue: cur.tx_queue, sock_drops: d(cur.sock_drops, prev.sock_drops),
+    udp: cur.udp && prev.udp
+      ? Object.fromEntries(['InDatagrams', 'OutDatagrams', 'InErrors', 'RcvbufErrors', 'SndbufErrors', 'NoPorts'].map((k) => [k, d(cur.udp[k], prev.udp[k])]))
+      : null,
+    net: {
+      rx_mbps: r1(rate(cur.dev.rx_bytes, prev.dev.rx_bytes, 8e-6)), tx_mbps: r1(rate(cur.dev.tx_bytes, prev.dev.tx_bytes, 8e-6)),
+      rx_pps: Math.round(rate(cur.dev.rx_packets, prev.dev.rx_packets)), tx_pps: Math.round(rate(cur.dev.tx_packets, prev.dev.tx_packets)),
+      rx_drop: d(cur.dev.rx_drop, prev.dev.rx_drop), tx_drop: d(cur.dev.tx_drop, prev.dev.tx_drop),
+    },
+    cgroup: cg(cur.cg, prev.cg), cgroup_path: cur.cg_path, machine_cgroup: cg(cur.root_cg, prev.root_cg),
+    host: {
+      cpu_busy_pct: hostTotal ? r1((1 - d(cur.host.idle, prev.host.idle) / hostTotal) * 100) : null, load1: cur.load1,
+      mem_avail_mb: cur.mem_avail_kb === null ? null : Math.round(cur.mem_avail_kb / 1024),
+    },
+    // Lo que cuesta el propio muestreador (de un núcleo)
+    self: { cpu_pct: r1(rate(cur.self_cpu_us, prev.self_cpu_us, 1e-4)), rss_mb: r1(cur.self_rss / 1048576) },
+  };
+}
+
+async function relayHostMain() {
+  const agentId = randomBytes(8).toString('hex');
+  mkdirSync(SAMPLES_DIR, { recursive: true });
+  const ring = [];
+  let pid = null;
+  let prev = null;
+  let lastThreads = null;
+  let n = 0;
+  let lastSearch = 0;
+  let offsetMs = null;
+  let rttMs = null;
+  let lastNote = '';
+  const note = (line) => {
+    if (line !== lastNote) log(line);
+    lastNote = line;
+  };
+  const fileFor = (t) => join(SAMPLES_DIR, `samples-${new Date(t).toISOString().slice(0, 13).replace(/[-T:]/g, '')}.jsonl`);
+
+  const sample = () => {
+    const now = Date.now();
+    if (!pid && now - lastSearch > 30_000) {
+      lastSearch = now;
+      pid = findRelay(RELAY_PORT);
+      prev = null;
+      note(pid ? `Relay encontrado: PID ${pid} (${(readText(`/proc/${pid}/comm`) ?? '').trim()}), UDP ${RELAY_PORT}` : `Ningún proceso con el puerto UDP ${RELAY_PORT} abierto: se vuelve a buscar cada 30 s`);
+    }
+    if (!pid) return;
+    const withThreads = n % THREADS_EVERY === 0;
+    const cur = readRaw(pid, withThreads);
+    n++;
+    if (!cur) {
+      note(`El relay (PID ${pid}) ha desaparecido`);
+      pid = null;
+      prev = null;
+      lastSearch = 0;
+      return;
+    }
+    if (prev) {
+      const s = sampleFrom(prev, cur, cur.threads ? lastThreads : null);
+      ring.push(s);
+      if (ring.length > RING) ring.splice(0, ring.length - RING);
+      try {
+        appendFileSync(fileFor(s.t_ms), `${JSON.stringify(s)}\n`);
+      } catch {}
+    }
+    if (cur.threads) lastThreads = { mono: cur.mono, threads: cur.threads };
+    prev = cur;
+  };
+
+  // Las muestras de un tramo (horas locales): de memoria si las tiene, si no de los ficheros
+  const samplesIn = (from, to) => {
+    if (ring.length && ring[0].t_ms <= from) return ring.filter((s) => s.t_ms >= from && s.t_ms <= to);
+    const out = [];
+    for (let h = Math.floor(from / 3600000) * 3600000; h <= to; h += 3600000) {
+      for (const line of (readText(fileFor(h)) ?? '').split('\n')) {
+        if (!line) continue;
+        try {
+          const s = JSON.parse(line);
+          if (s.t_ms >= from && s.t_ms <= to) out.push(s);
+        } catch {}
+      }
+    }
+    return out;
+  };
+
+  const prune = () => {
+    const limit = Date.now() - KEEP_FILES_H * 3600000;
+    for (const f of readdirSync(SAMPLES_DIR)) {
+      const m = /^samples-(\d{10})\.jsonl$/.exec(f);
+      if (!m) continue;
+      const t = Date.UTC(+m[1].slice(0, 4), +m[1].slice(4, 6) - 1, +m[1].slice(6, 8), +m[1].slice(8, 10));
+      if (t < limit - 3600000) {
+        try {
+          unlinkSync(join(SAMPLES_DIR, f));
+        } catch {}
+      }
+    }
+  };
+
+  const post = async (path, body) => {
+    const sent = Date.now();
+    const res = await fetch(`${BASE}${path}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const reply = await res.json();
+    const back = Date.now();
+    if (typeof reply.server_ms === 'number') {
+      // Reloj del orquestador menos el de esta máquina, a mitad del viaje de ida y vuelta
+      rttMs = back - sent;
+      offsetMs = Math.round(reply.server_ms - (sent + rttMs / 2));
+    }
+    return reply;
+  };
+
+  const beat = async () => {
+    const last = ring[ring.length - 1] ?? null;
+    const reply = await post('/api/load/relay-hosts/heartbeat', {
+      name: NAME, agent_id: agentId, offset_ms: offsetMs, rtt_ms: rttMs, now_ms: Date.now(),
+      info: {
+        role: 'relay-host', relay: RELAY_URL, port: RELAY_PORT, pid, comm: last?.comm ?? null, cpus: cpus().length,
+        mem_mb: Math.round(totalmem() / 1048576), node: process.version, samples: ring.length,
+        last: last && { cpu_pct: last.cpu_pct, rss_mb: last.rss_mb, thread_max_pct: last.thread_max_pct, self: last.self },
+      },
+    });
+    // Subidas pedidas: tramos en hora del orquestador, que se pasan a la de esta máquina
+    for (const up of reply.uploads ?? []) {
+      if (offsetMs === null) break;
+      const samples = samplesIn(up.from_ms - offsetMs, up.to_ms - offsetMs);
+      for (let i = 0; i < Math.max(1, samples.length); i += UPLOAD_CHUNK) {
+        const chunk = samples.slice(i, i + UPLOAD_CHUNK);
+        await post('/api/load/relay-hosts/upload', {
+          name: NAME, agent_id: agentId, upload_id: up.id, offset_ms: offsetMs, rtt_ms: rttMs,
+          last: i + UPLOAD_CHUNK >= samples.length, samples: chunk,
+        });
+      }
+      log(`Subidas ${samples.length} muestras del escalón ${up.step}`);
+    }
+  };
+
+  log(`Muestreador del relay ${NAME} (${agentId}) contra ${BASE}; puerto UDP ${RELAY_PORT}${RELAY_URL ? `, relay ${RELAY_URL}` : ''}; muestras en ${SAMPLES_DIR}`);
+  let nextBeat = 0;
+  let nextPrune = 0;
+  let beating = false;
+  while (!stopping) {
+    const t0 = performance.now();
+    try {
+      sample();
+    } catch (e) {
+      note(`Error al muestrear: ${e.message}`);
+    }
+    const now = Date.now();
+    if (now >= nextPrune) {
+      nextPrune = now + 3600000;
+      try {
+        prune();
+      } catch {}
+    }
+    if (now >= nextBeat && !beating) {
+      nextBeat = now + HOST_BEAT_MS;
+      beating = true;
+      // Sin esperarlo: el muestreo sigue a su ritmo aunque el orquestador tarde
+      beat()
+        .then(() => note('Conectado con el orquestador'))
+        .catch((e) => note(`Sin respuesta del orquestador (${e.message}); las muestras siguen guardándose`))
+        .finally(() => (beating = false));
+    }
+    await sleep(Math.max(0, SAMPLE_MS - (performance.now() - t0)));
+  }
+}
+
+(ROLE === 'loadgen' ? loadgenMain() : ROLE === 'relay-host' ? relayHostMain() : main()).catch((e) => {
   console.error(e);
   cleanup();
   setTimeout(() => process.exit(1), 2500);

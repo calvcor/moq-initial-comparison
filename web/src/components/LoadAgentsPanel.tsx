@@ -264,7 +264,9 @@ const AgentRow: React.FC<{
 }> = ({ agent: a, chosen, onToggle, onForget, busy, binaryVersion }) => {
   const r = a.last;
   const failures = r ? r.connect_failures + r.setup_failures + r.disconnects + r.gaps : null;
-  const lastLog = a.log.length ? a.log[a.log.length - 1].line : null;
+  // Solo si es reciente: una línea vieja (p. ej. el fin de un generador anterior) confunde
+  const recent = a.log.length && Date.now() - a.log[a.log.length - 1].t_ms < 60_000 ? a.log[a.log.length - 1] : null;
+  const lastLog = recent ? recent.line : null;
   const binary = a.info.binary_version === 'local' ? t('local', 'local') : a.info.binary_version === binaryVersion ? t('al día', 'current') : a.info.binary_status ?? '--';
   return (
     <>
