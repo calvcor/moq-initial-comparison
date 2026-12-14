@@ -150,7 +150,7 @@ export const InspectPage: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 p-6 font-sans">
-      <div className="max-w-[1400px] mx-auto space-y-4">
+      <div className="space-y-4">
         <header className="flex flex-wrap items-center gap-4 pb-4 border-b border-slate-800">
           <a href="/" className="text-slate-400 hover:text-white flex items-center gap-1 text-xs">
             <ArrowLeft className="w-4 h-4" /> Dashboard
