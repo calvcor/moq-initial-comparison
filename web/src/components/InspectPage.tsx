@@ -107,7 +107,7 @@ export const InspectPage: React.FC = () => {
       const next = await res.json();
       if (next && 'config' in next) setState(next);
       if (body) setDirty(false);
-      // Iniciar y Reiniciar empiezan la captura de cero: se deja de mostrar la sesión elegida, que ya no existe
+      // Iniciar, Reiniciar y Guardar publicando empiezan la captura de cero: se deja de mostrar la sesión elegida, que ya no existe
       if (fresh) setSelected(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -286,7 +286,7 @@ export const InspectPage: React.FC = () => {
             <button
               className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-700 text-xs text-slate-200 hover:border-indigo-500 disabled:opacity-40"
               disabled={!form || !dirty || busy}
-              onClick={() => form && call(`/api/inspect/config?lang=${lang}`, 'PUT', form)}
+              onClick={() => form && call(`/api/inspect/config?lang=${lang}`, 'PUT', form, publishing)}
               title={t('Guarda la cadena; publicando, la relanza con ella', 'Saves the chain; if publishing, restarts it with it')}
             >
               <Save className="w-4 h-4" /> {t('Guardar', 'Save')}

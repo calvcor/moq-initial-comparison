@@ -20,7 +20,7 @@ master source ─UDP 5006─► TS gate ─► [FFmpeg] ─► moq-cli <version>
 
 ## The page
 
-- **Chain**: relay URL, namespace, moq-cli version (with its download state), input format and offered MoQ versions; Save, Start, Restart and Stop. Start begins the capture from scratch; Stop keeps it, to be read afterwards. Restart, while inspecting, restarts the whole chain with the saved configuration: the tap closes every open session and forgets what it captured, and the master source (the video from its beginning), the gate and the publisher start again; players connected to the tap reconnect by themselves with new sessions. A namespace ending in `.hang` makes moq-cli publish hang's catalog (`catalog.json`); ending in `.msf`, MSF's (`catalog`).
+- **Chain**: relay URL, namespace, moq-cli version (with its download state), input format and offered MoQ versions; Save, Start, Restart and Stop. Start begins the capture from scratch, and so does Save while publishing (the chain restarts with the new settings and players reconnect through it); Stop keeps the capture, to be read afterwards. Restart, while inspecting, restarts the whole chain with the saved configuration: the tap closes every open session and forgets what it captured, and the master source (the video from its beginning), the gate and the publisher start again; players connected to the tap reconnect by themselves with new sessions. A namespace ending in `.hang` makes moq-cli publish hang's catalog (`catalog.json`); ending in `.msf`, MSF's (`catalog`).
 - **Players**: the embedded player, with checkboxes for the versions it offers (those its `@moq/net` supports; `moq-transport-23` is a partial port the library offers only when named), and the addresses to give an external one.
 - **Sessions** (left column, fixed while scrolling): the relay, the publisher session and each player session, each with its transport, the negotiated version, the offered ones and the implementations both ends announce in SETUP (`MOQT_IMPLEMENTATION` in MoQ Transport, `IMPLEMENTATION` in moq-lite). The publisher is recognised by its address (the orchestrator's container), so it is labelled even when its version is not decoded. Closed sessions are folded away.
 - **The selected session** (right), in tabs:
@@ -64,7 +64,7 @@ The tap listens on **4434/udp** (sessions) and **4434/tcp** (certificate fingerp
 | Method and path | Description |
 | :--- | :--- |
 | `GET /api/inspect` | Inspect-mode state: chain, chosen moq-cli and its capabilities, publisher command, tap state and the last log lines |
-| `PUT /api/inspect/config` | Saves the chain; passes the relay to the tap and, while publishing, restarts the branch |
+| `PUT /api/inspect/config` | Saves the chain; passes the relay to the tap and, while publishing, clears the tap's capture and restarts the branch |
 | `POST /api/inspect/start` | Enters inspect mode (optionally with a chain in the body), clears the tap's capture and publishes through the tap |
 | `POST /api/inspect/restart` | Restarts the whole chain while inspecting: tap sessions closed and capture cleared, master source, gate and publisher started again. 409 when not inspecting |
 | `POST /api/inspect/stop` | Leaves inspect mode; resumes the comparison if it was running when inspect mode started, otherwise stops the whole stream |

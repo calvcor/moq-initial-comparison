@@ -1215,7 +1215,9 @@ def get_inspect(lang: str = "es"):
 
 @app.put("/api/inspect/config")
 def put_inspect_config(config: inspector.InspectConfig, lang: str = "es"):
-    """Cadena del inspector. Se pasa al tap el relay nuevo y, con la rama en marcha, se relanza con ella."""
+    """Cadena del inspector. Se pasa al tap el relay nuevo y, con la rama en marcha, se relanza con ella y la captura
+    empieza de cero, como al iniciar: el tap cierra las sesiones de la cadena anterior (los reproductores vuelven a
+    conectar, ya con la nueva). Parado no se toca la captura, que se puede seguir revisando."""
     with i18n.language(lang), lifecycle:
         running = inspector.state.active and desired_running
         if running:
@@ -1225,6 +1227,7 @@ def put_inspect_config(config: inspector.InspectConfig, lang: str = "es"):
         if config.relay_url:
             inspector.tap_upstream(config.relay_url)
         if running:
+            inspector.tap_reset()
             start_inspect()
         return inspect_view()
 
