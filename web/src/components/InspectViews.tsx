@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Camera } from 'lucide-react';
 import type { TapMessage, TapObject, TapSession, TapSessionDetail, TapTrack } from '../types';
 import { t } from '../lib/i18n';
@@ -141,7 +141,7 @@ export const SessionDetail: React.FC<{ id: number }> = ({ id }) => {
           </button>
         ))}
       </div>
-      {tab === 'messages' && <MessageList messages={messages} started={detail.capture_origin_ms ?? detail.started_ms} client={roleLabel(detail.role, detail.decoded)} />}
+      {tab === 'messages' && <MessageList key={detail.id} messages={messages} started={detail.capture_origin_ms ?? detail.started_ms} client={roleLabel(detail.role, detail.decoded)} />}
       {tab === 'tracks' && <TrackExplorer sessionId={id} tracks={detail.tracks} />}
       {tab === 'connection' && (
         <div className="space-y-3">
@@ -206,6 +206,21 @@ function summary(m: TapMessage): string {
 
 const MessageList: React.FC<{ messages: TapMessage[]; started: number; client: string }> = ({ messages, started, client }) => {
   const [open, setOpen] = useState<number | null>(null);
+  // Si la lista está abajo del todo, se queda abajo al llegar mensajes nuevos (como una consola); si el usuario sube,
+  // se queda donde está. Solo al llegar mensajes: abrir el detalle de uno no la mueve
+  const box = useRef<HTMLDivElement>(null);
+  const atEnd = useRef<boolean | null>(null); // ¿se veía el final antes de llegar los nuevos? (null: aún sin pintar)
+  const seesEnd = (el: HTMLDivElement) => el.scrollHeight - el.scrollTop - el.clientHeight < 8;
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    // Al abrir la sesión se empieza por arriba; mientras cabe entera, se ve el final y la sigue
+    if (atEnd.current) el.scrollTop = el.scrollHeight;
+    atEnd.current = seesEnd(el);
+  }, [messages.length]);
+  const onScroll = () => {
+    if (box.current) atEnd.current = seesEnd(box.current);
+  };
   // Sentido de cada mensaje con los nombres de los extremos: el cliente de esta sesión (publicador o reproductor) y el relay
   const toRelay = `${client} → relay`;
   const fromRelay = `relay → ${client}`;
@@ -236,7 +251,7 @@ const MessageList: React.FC<{ messages: TapMessage[]; started: number; client: s
           'Stream: the QUIC number on the connection between this client and the tap (hover for an explanation). Its remainder when divided by 4 tells who opened it and its kind: 0, bidirectional from the client; 1, bidirectional from the relay; 2, unidirectional from the client; 3, unidirectional from the relay. Each end numbers its own in steps of 4, and HTTP/3 takes the first ones (in WebTransport, 0 is the CONNECT and 2, 6, 10 and 3, 7, 11 are control and QPACK). The tap–relay connection numbers its own separately: the same number in another session is another stream.',
         )}
       </p>
-      <div className="max-h-[65vh] overflow-auto">
+      <div ref={box} onScroll={onScroll} className="max-h-[65vh] overflow-auto">
         <table className="w-full text-xs">
           <thead className="text-slate-500 text-left sticky top-0 bg-slate-900">
             <tr>
